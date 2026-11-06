@@ -1,5 +1,15 @@
 from urllib.parse import urlparse
-import requests
+import re
+
+from utils.ssrf_guard import UnsafeURL, validate_target
+
+# Reject anything that isn't a plain host/path/query before it reaches the
+# network layer; the SSRF guard is the real boundary, this is the fast one.
+_HOST_RE = re.compile(
+    r"^(?:[a-z0-9\u00a1-\uffff](?:[a-z0-9\u00a1-\uffff-]{0,61}[a-z0-9\u00a1-\uffff])?\.)"
+    r"+[a-z\u00a1-\uffff]{2,63}(?::\d{2,5})?$",
+    re.IGNORECASE,
+)
 
 
 def is_valid_url(url):
@@ -11,15 +21,25 @@ def is_valid_url(url):
         return False
 
 
-def normalize_url(raw_url: str) -> str:
-    """Turns user input like 'example.com' into a fully-qualified URL.
+def looks_like_internal_target(raw_url: str) -> bool:
+    """True when this input must not be fetched (loopback, LAN, metadata IPs)."""
+    try:
+        validate_target(normalize_url(raw_url, probe=False))
+        return False
+    except UnsafeURL:
+        return True
+    except Exception:
+        return False
 
-    Users only need to type the domain (e.g. 'paypal.com') - no 'https://'
-    required. If a scheme is already given, it's left untouched. Otherwise
-    we prefer HTTPS (the modern default for virtually all legitimate sites)
-    and only fall back to HTTP if the site doesn't respond on HTTPS at all.
-    Using the wrong scheme here would make the HTTPS/trust checks downstream
-    inaccurate, so this check matters for scoring, not just convenience.
+
+def normalize_url(raw_url: str, probe: bool = True) -> str:
+    """Turn user input like 'example.com' into a fully-qualified URL.
+
+    Users only need to type the domain - no 'https://' required. If a scheme
+    is already given it's left untouched. Otherwise we prefer HTTPS and only
+    fall back to HTTP if the site doesn't answer on 443 at all. Probing is
+    skipped for internal-looking targets, so this helper never itself becomes
+    an SSRF vector.
     """
     url = (raw_url or "").strip()
     if not url:
@@ -32,13 +52,24 @@ def normalize_url(raw_url: str) -> str:
     url = url.lstrip("/")
 
     https_url = "https://" + url
-    try:
-        requests.head(https_url, timeout=5, allow_redirects=True)
+    if not probe:
         return https_url
-    except requests.exceptions.RequestException:
+
+    try:
+        validate_target(https_url)
+    except UnsafeURL:
+        # Not publicly scannable - return the canonical form and let the
+        # guard report the refusal downstream, rather than probing it.
+        return https_url
+    except Exception:
+        return https_url
+
+    from utils.ssrf_guard import safe_get
+    attempt = safe_get(https_url, timeout=5, max_bytes=1)
+    if attempt["response"] is not None or attempt["blocked_reason"]:
+        return https_url
+    # Only downgrade to http:// when HTTPS genuinely isn't offered.
+    if attempt["error"] and ("SSL" in attempt["error"] or "TLS" in attempt["error"]
+                             or "Unable to connect" in attempt["error"]):
         return "http://" + url
-
-
-def ensure_http(url):
-    """Deprecated alias kept for backward compatibility - prefer normalize_url."""
-    return normalize_url(url)
+    return https_url

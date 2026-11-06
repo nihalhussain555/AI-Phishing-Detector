@@ -1,0 +1,271 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import badge_prediction, badge_severity, ring, findings, metric, narrative %}
+
+{% block title %}Email Report &middot; AI Phishing Detector{% endblock %}
+
+{% block content %}
+
+{% set s = report.summary %}
+{% set d = report.details %}
+{% set ex = report.explanation %}
+
+<div class="crumbs">
+    <a href="/email">Email analyzer</a><span>/</span>
+    <span>Report {{ report.scan_id[:8] if report.scan_id else 'not stored' }}</span>
+    {% if stored %}<span>/</span><span>as recorded at scan time</span>{% endif %}
+</div>
+
+<div class="page-head">
+    <span class="eyebrow">Message threat report</span>
+    <h1>Email <span class="gradient-text">Analysis</span></h1>
+    <p>{{ ex.headline if ex else 'Verdict from header, link, wording and attachment evidence.' }}</p>
+</div>
+
+<section class="card fade-in">
+    <div class="verdict-head">
+        {{ ring(s.risk_score, s.severity, 'risk score') }}
+        <div class="verdict-text">
+            <div class="btn-row">
+                {{ badge_prediction(s.classification) }}
+                {{ badge_severity(s.severity) }}
+                <span class="badge badge-info">Email</span>
+            </div>
+            <p class="subject" title="{{ s.subject }}">{{ s.subject or '(no subject header)' }}</p>
+            {% if ex %}<p class="headline">{{ ex.headline }}</p>{% endif %}
+            <div class="score-line">
+                <span>Score <strong class="mono">{{ s.risk_score }}/100</strong></span>
+                <div class="progress">
+                    <div class="progress-bar {{ 'danger-bar' if s.risk_score >= 70 else 'suspicious-bar' if s.risk_score >= 40 else 'safe-bar' }}"
+                         style="width: {{ s.risk_score }}%;"></div>
+                </div>
+                <span>Confidence <strong class="mono">{{ s.confidence }}%</strong></span>
+            </div>
+            <p class="card-note">{{ ex.summary if ex and ex.summary else 'Scored from the indicators this message actually carries.' }}</p>
+        </div>
+    </div>
+
+    <div class="btn-row" style="margin-top:18px;">
+        {% if report.scan_id %}
+        <a class="btn btn-ghost btn-sm" href="/history/{{ report.scan_id }}/report.pdf">Download PDF report</a>
+        {% endif %}
+        <a class="btn btn-ghost btn-sm" href="/history">Scan history</a>
+        <a class="btn btn-primary btn-sm" href="/email">Analyse another message</a>
+    </div>
+</section>
+
+{{ narrative(ex.narrative if ex else none) }}
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.4 7-5.4s5.8 1.8 7 5.4"/></svg>
+            <h2>Sender identity</h2>
+        </div>
+        <div class="sender-card">
+            <span class="name">{{ d.sender.display_name or '(no display name)' }}</span>
+            <span class="addr">{{ d.sender.address or d.sender.from or '(unparseable From header)' }}</span>
+        </div>
+        <dl style="margin-top:14px;">
+            {{ metric('Registrable domain', d.sender.root or 'n/a', '') }}
+            {{ metric('Reply-To', d.sender.reply_to or 'not set', '') }}
+            {{ metric('Return-Path', d.sender.return_path or 'not in this copy', '') }}
+            {{ metric('Message-ID', d.sender.message_id or 'not in this copy', '') }}
+            {{ metric('Date header', d.sender.date or 'not in this copy', '') }}
+            {{ metric('Received hops', d.sender.received_hops if d.sender.received_hops is not none else 'not in this copy', '') }}
+        </dl>
+        {% if d.sender.reply_to and d.sender.address and d.sender.reply_to.split('@')[-1] != d.sender.address.split('@')[-1] %}
+        <p class="notice">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4l8.5 15H3.5L12 4z"/><path d="M12 9.5v4.2"/></svg>
+            <span>Reply-To is on a different domain than the From address. Replies from this message
+                go somewhere the visible sender does not control.</span>
+        </p>
+        {% endif %}
+
+        <h3 class="section-title">Authentication as declared in this copy</h3>
+        <div class="auth-grid">
+            {% for mech in ['spf', 'dkim', 'dmarc'] %}
+            {% set outcome = d.authentication.results.get(mech) %}
+            <span class="auth-chip {{ 'auth-pass' if outcome == 'pass' else 'auth-fail' if outcome in ['fail', 'softfail', 'permerror'] else 'auth-none' if outcome else 'auth-unknown' }}">
+                {{ mech | upper }}: {{ outcome or 'no verdict header' }}
+            </span>
+            {% endfor %}
+        </div>
+        <p class="card-note" style="margin-top:10px;">
+            {% if d.authentication.header_present %}
+                These outcomes are copied from this message's own Authentication-Results header.
+                Forwarding can strip or rewrite it, so they describe this copy, not the domain.
+            {% else %}
+                No authentication header is present in this copy. That is the absence of evidence,
+                not a failure, and it is not scored against the message.
+            {% endif %}
+        </p>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/></svg>
+            <h2>Findings</h2>
+            <span class="spacer"></span>
+            <span class="card-note">{{ ex.findings | length if ex else 0 }} recorded</span>
+        </div>
+        {% if ex %}
+            {{ findings(ex.findings, 'No indicator was recorded for this message.') }}
+        {% else %}
+            <ul class="list-plain">
+                {% for line in report.reasoning %}<li>{{ line }}</li>{% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+</div>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 13a4 4 0 015.7 0l2.3 2.3a4 4 0 01-5.7 5.7L11 20.4"/><path d="M14 11a4 4 0 01-5.7 0L6 8.7A4 4 0 0111.7 3l1.3 1.3"/></svg>
+        <h2>Links in this message</h2>
+        <span class="spacer"></span>
+        <span class="card-note">{{ d.links | length }} extracted &middot; never followed</span>
+    </div>
+    {% if d.links %}
+    <div>
+        {% for l in d.links %}
+        <div class="link-row">
+            <div>
+                <span class="host" title="{{ l.href }}">{{ l.href }}</span>
+                {% if l.anchor_text %}<div class="anchor">Anchor text shown to the reader: "{{ l.anchor_text[:120] }}"</div>{% endif %}
+            </div>
+            <span class="score" title="URL classifier score for this address">ML {{ l.ml_risk }}%</span>
+            {% if l.indicators %}
+            <div class="indicators">
+                {% for ind in l.indicators %}<span class="badge badge-high">{{ ind }}</span>{% endfor %}
+            </div>
+            {% endif %}
+            <div class="btn-row">
+                <form action="/scan" method="POST">
+                    <input type="hidden" name="url" value="{{ l.href }}">
+                    <button type="submit" class="btn btn-ghost btn-sm">Scan this address as a website</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    <p class="card-note" style="margin-top:10px;">
+        Each address was scored by the URL classifier and the structural rules. Nothing was fetched, so
+        these are structural readings. Use the button above to have a page inspected, which re-submits
+        the address you chose to the website scanner.
+    </p>
+    {% else %}
+    <p class="card-note">No links were extracted from this message, so no destination was scored.</p>
+    {% endif %}
+</section>
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v11"/><path d="M8.5 10.5L12 14l3.5-3.5"/><path d="M5 17.5c1.5 2 4 3 7 3s5.5-1 7-3"/></svg>
+            <h2>Attachments</h2>
+            <span class="spacer"></span>
+            <span class="card-note">metadata only</span>
+        </div>
+        {% if d.attachments %}
+        {% for a in d.attachments %}
+        <div class="att-row">
+            <span class="fname">{{ a.filename or '(unnamed part)' }}</span>
+            <span class="score">{{ (a.size_bytes / 1024) | round(1) }} KB</span>
+            <span class="meta">
+                Declared type {{ a.content_type }}
+                {%- if a.zip_encrypted %} &middot; password-protected archive, contents not inspectable{% endif %}
+            </span>
+        </div>
+        {% endfor %}
+        <p class="card-note" style="margin-top:12px;">
+            {{ d.attachments | length }} attachment(s) described from their MIME headers. No file was
+            written to disk, unpacked, rendered or scanned for content, so nothing here claims to know
+            what is inside them beyond what the message declares.
+        </p>
+        {% else %}
+        <p class="card-note">This message carries no attachment parts.</p>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h11M4 18h7"/></svg>
+            <h2>Persuasion language</h2>
+        </div>
+        {% if d.persuasion %}
+        {% for category, phrases in d.persuasion.items() %}
+        {% set hits = phrases | length %}
+        <div class="bar-row">
+            <span class="bar-label">{{ category | capitalize }}</span>
+            <span class="bar-track"><span class="bar-fill bar-fill--danger"
+                  style="width: {{ [hits * 25, 100] | min }}%;"></span></span>
+            <span class="bar-value">{{ hits }}</span>
+        </div>
+        <p class="card-note">Matched: {% for p in phrases %}<code>{{ p }}</code>{{ ', ' if not loop.last }}{% endfor %}</p>
+        {% endfor %}
+        <p class="card-note" style="margin-top:10px;">
+            These words are counted, not judged: the same vocabulary appears in legitimate
+            transactional mail. Weight comes from how many pressure categories are stacked together.
+        </p>
+        {% else %}
+        <p class="card-note">None of the tracked urgency, threat, authority, credential, payment or
+            prize phrasing matched this message.</p>
+        {% endif %}
+    </section>
+</div>
+
+{% if d.highlighted_body %}
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+        <h2>Message text</h2>
+        <span class="spacer"></span>
+        <span class="card-note">lure phrases highlighted</span>
+    </div>
+    <div class="body-preview">{{ d.highlighted_body | safe }}</div>
+    <p class="card-note" style="margin-top:10px;">
+        Markup was removed and the text escaped before the highlighted phrases were inserted, so this
+        block is plain text plus the analyzer's own highlights. It is not the message rendered as HTML.
+    </p>
+</section>
+{% endif %}
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20V4M4 20h16"/><path d="M8 16l4-6 4 3 4-7"/></svg>
+            <h2>How the score was built</h2>
+        </div>
+        <ul class="steps">
+            {% for line in report.reasoning %}
+            <li><span>{{ line }}</span></li>
+            {% else %}
+            <li><span>No scoring lines were recorded.</span></li>
+            {% endfor %}
+        </ul>
+        <p class="card-note" style="margin-top:12px;">
+            Each indicator type adds its points once; repeats of the same tactic are listed as findings
+            but do not inflate the score. Assurances are shown as context and never subtract points.
+        </p>
+    </section>
+
+    {% if ex %}
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.3" r=".8" fill="currentColor"/></svg>
+            <h2>Limits and next steps</h2>
+        </div>
+        {% if ex.caveats %}<ul class="list-plain">{% for c in ex.caveats %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+        {% if ex.recommended_actions %}
+        <h3 class="section-title">Recommended</h3>
+        <ul class="list-check">{% for a in ex.recommended_actions %}<li>{{ a }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if ex.coverage %}
+        <h3 class="section-title">Layers analysed</h3>
+        <ul class="list-plain">{% for c in ex.coverage %}<li>{{ c }}</li>{% endfor %}</ul>
+        {% endif %}
+    </section>
+    {% endif %}
+</div>
+
+{% endblock %}

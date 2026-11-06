@@ -1,35 +1,230 @@
+import logging
 import os
-from flask import Flask, render_template
+import sys
+import time
 
+from flask import Flask, g, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
+
+import config
+from rate_limits import limiter
+from routes.api_routes import api_bp
+from routes.dashboard_routes import dashboard_bp
+from routes.email_routes import email_bp
+from routes.history_routes import history_bp
+from routes.qr_routes import qr_bp
 from routes.scan_routes import scan_bp
 from routes.verify_routes import verify_bp
-from routes.dashboard_routes import dashboard_bp
-from routes.history_routes import history_bp
-
-app = Flask(__name__)
-
-# Register Blueprints
-app.register_blueprint(scan_bp)
-app.register_blueprint(verify_bp)
-app.register_blueprint(dashboard_bp)
-app.register_blueprint(history_bp)
 
 
-@app.route("/")
-def home():
-    """Main landing page"""
-    return render_template("index.html")
+def configure_logging(app):
+    """Structured, levelled logs. Render captures stdout, so this is what
+    shows up in the deployment log stream."""
+    level = logging.DEBUG if os.getenv("FLASK_DEBUG", "false").lower() == "true" else logging.INFO
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+    ))
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(level)
+    app.logger.setLevel(level)
+    # Quiet libraries that spam at INFO on every request.
+    for noisy in ("urllib3", "requests", "bson", "pymongo"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
-@app.errorhandler(404)
-def not_found(e):
-    return render_template("result.html", error="Page not found."), 404
+def create_app():
+    app = Flask(__name__)
+    configure_logging(app)
+
+    app.config["SECRET_KEY"] = os.getenv("SECRET_KEY") or os.urandom(32).hex()
+    # The framework-level ceiling is the largest of the per-feature ones;
+    # each upload route then enforces its own, smaller limit after checking
+    # the filename, so an oversized .eml is refused by the analyser that
+    # knows its limit rather than by a generic 413.
+    app.config["MAX_CONTENT_LENGTH"] = max(config.Config.MAX_UPLOAD_BYTES,
+                                           config.Config.QR_MAX_UPLOAD_BYTES)
+    app.config["RATE_LIMIT_DEFAULT"] = config.Config.RATE_LIMIT_DEFAULT
+    app.config["RATE_LIMIT_SCAN"] = config.Config.RATE_LIMIT_SCAN
+    app.config["MAX_UPLOAD_BYTES"] = config.Config.MAX_UPLOAD_BYTES
+    app.config["QR_MAX_UPLOAD_BYTES"] = config.Config.QR_MAX_UPLOAD_BYTES
+    app.config["ALLOWED_UPLOAD_EXTENSIONS"] = config.Config.ALLOWED_UPLOAD_EXTENSIONS
+
+    _register_blueprints(app)
+    # Must come after the blueprints are registered: the limiter builds its
+    # endpoint -> view-function map here, so decorating before this point
+    # leaves every route-specific limit unresolvable at request time.
+    limiter.init_app(app)
+    _register_error_handling(app)
+    _register_security_headers(app, config.Config.CORS_ORIGIN)
+    _register_theme(app)
+
+    @app.before_request
+    def _start_timer():
+        g.request_started = time.perf_counter()
+
+    @app.after_request
+    def _log_request(response):
+        elapsed = (time.perf_counter() - getattr(g, "request_started", time.perf_counter())) * 1000
+        # The query string can carry user-supplied URLs, so log the path only.
+        app.logger.info("%s %s -> %s (%.0f ms)", request.method, request.path,
+                        response.status_code, elapsed)
+        return response
+
+    @app.route("/")
+    def home():
+        return render_template("index.html")
+
+    @app.route("/health")
+    def health():
+        """Liveness plus a real database round trip, for Render health checks."""
+        from database.mongodb import db_available
+        from services.phishing_ml import model_ready
+        payload = {
+            "status": "ok",
+            "database": "connected" if db_available else "unavailable",
+            "ml_model": "loaded" if model_ready else "not_loaded",
+            "version": os.getenv("APP_VERSION", "1.0"),
+        }
+        # Report degraded rather than ok when a dependency is down, so a
+        # health check can actually fail instead of lying.
+        if not model_ready:
+            payload["status"] = "degraded"
+        return jsonify(payload), (200 if payload["status"] == "ok" else 503)
+
+    @app.errorhandler(404)
+    def not_found(e):
+        if _wants_json():
+            return jsonify({"error": "not_found", "message": "No such endpoint."}), 404
+        return render_template("result.html", error="Page not found."), 404
+
+    @app.errorhandler(500)
+    def server_error(e):
+        app.logger.exception("Unhandled server error")
+        if _wants_json():
+            return jsonify({"error": "server_error", "message": _GENERIC_ERROR}), 500
+        return render_template("result.html", error=_GENERIC_ERROR), 500
+
+    return app
 
 
-@app.errorhandler(500)
-def server_error(e):
-    return render_template("result.html", error="Something went wrong on our end. Please try again."), 500
+_GENERIC_ERROR = "Something went wrong on our end. Please try again."
 
+
+def _wants_json():
+    return request.path.startswith("/api/") or request.accept_mimetypes.best == "application/json"
+
+
+THEME_COOKIE = "pd_theme"
+
+
+def _register_theme(app):
+    """Dark/light switching with no JavaScript at all.
+
+    The switch in the top bar is two ordinary links carrying ?theme=light or
+    ?theme=dark. This reads the parameter, remembers the choice in a cookie,
+    and hands the effective value to every template, which sets data-theme on
+    the root element. With neither present the page follows the visitor's own
+    OS preference through a CSS media query.
+    """
+
+    @app.before_request
+    def _read_theme():
+        requested = (request.args.get("theme") or "").lower()
+        if requested in ("dark", "light", "auto"):
+            # "auto" is stored too: it overwrites the remembered choice with a
+            # value that maps to no preference, so the OS setting wins again.
+            g.theme = "" if requested == "auto" else requested
+            g.theme_chosen = True
+        else:
+            stored = request.cookies.get(THEME_COOKIE, "")
+            g.theme = stored if stored in ("dark", "light") else ""
+
+    @app.after_request
+    def _remember_theme(response):
+        if getattr(g, "theme_chosen", False):
+            response.set_cookie(THEME_COOKIE, g.theme, max_age=60 * 60 * 24 * 365,
+                                samesite="Lax")
+        return response
+
+    @app.context_processor
+    def _expose_shell():
+        """Values the navigation shell needs on every HTML page.
+
+        Only module-level readiness booleans and the app version - no
+        database query, so the top bar costs nothing per request. Counts
+        that need a query are fetched by the views that display them.
+        """
+        from database.mongodb import db_available, scans_collection
+        from services.phishing_ml import model_ready
+        return {
+            "theme": getattr(g, "theme", ""),
+            "runtime": {
+                "model_ready": bool(model_ready),
+                "database": bool(db_available and scans_collection is not None),
+                "version": os.getenv("APP_VERSION", "1.0"),
+            },
+        }
+
+
+def _register_blueprints(app):
+    app.register_blueprint(scan_bp)
+    app.register_blueprint(email_bp)
+    app.register_blueprint(qr_bp)
+    app.register_blueprint(verify_bp)
+    app.register_blueprint(dashboard_bp)
+    app.register_blueprint(history_bp)
+    app.register_blueprint(api_bp)
+
+
+def _register_error_handling(app):
+    """One place that turns exceptions into responses. Clients of /api get a
+    machine-readable envelope; HTML callers get the friendly result page.
+    Server internals are never echoed to the client."""
+
+    @app.errorhandler(Exception)
+    def handle_exception(e):
+        if isinstance(e, HTTPException):
+            if _wants_json():
+                return jsonify({"error": e.name, "message": e.description}), e.code
+            return e
+        app.logger.exception("Unexpected error while handling %s", request.path)
+        if _wants_json():
+            return jsonify({"error": "internal_error", "message": _GENERIC_ERROR}), 500
+        return render_template("result.html", error=_GENERIC_ERROR), 500
+
+
+def _register_security_headers(app, cors_origin):
+    @app.after_request
+    def apply_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(), camera=(), microphone=()")
+        # This app is same-origin and template-rendered; API clients are
+        # allowed one explicitly configured origin rather than a wildcard,
+        # since a wildcard plus credentialed requests would be exploitable.
+        if cors_origin:
+            response.headers["Access-Control-Allow-Origin"] = cors_origin
+            response.headers["Vary"] = "Origin"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+        if not app.config.get("FLASK_DEBUG"):
+            # The interface is HTML and CSS only - no script runs on these
+            # pages, so the policy can forbid it outright. Inline style
+            # attributes are still allowed because the CSS charts are fed by
+            # custom properties set on the element.
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' "
+                "https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+                "script-src 'none'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'"
+            )
+        return response
+
+
+app = create_app()
 
 if __name__ == "__main__":
     # Local development only. On Render, gunicorn runs this via the Procfile.

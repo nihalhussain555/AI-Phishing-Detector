@@ -1,0 +1,181 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import metric %}
+
+{% block title %}Console Settings &middot; AI Phishing Detector{% endblock %}
+
+{% block content %}
+
+<div class="page-head">
+    <span class="eyebrow">Runtime state</span>
+    <h1>Console <span class="gradient-text">Settings</span></h1>
+    <p>
+        This build has no accounts and no stored preferences, so there is nothing here to save. What it
+        does show is the configuration the running process actually loaded, read from the environment at
+        start-up. Secrets are reported as present or absent only - a value never reaches this page.
+    </p>
+</div>
+
+<div class="setting-grid">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 14l2.5-3 2.5 2 3-5"/></svg>
+            <h2>Detection engine</h2>
+        </div>
+        <div class="btn-row" style="margin-bottom:12px;">
+            <span class="{{ 'badge badge-ok' if model_ready else 'badge badge-danger' }}">
+                {{ 'Model loaded' if model_ready else 'Model not loaded' }}
+            </span>
+            <span class="{{ 'badge badge-ok' if llm_enabled else 'badge badge-neutral' }}">
+                {{ 'Narrative layer on' if llm_enabled else 'Narrative layer off' }}
+            </span>
+        </div>
+        <dl>
+            {{ metric('Classifier', 'XGBoost, 45 URL lexical features', '') }}
+            {{ metric('Rule layers', 'connectivity, TLS, page trust', '') }}
+            {{ metric('Severity tiers', 'Low / Medium / High / Critical', '') }}
+            {{ metric('Explanation model', llm_model if llm_enabled else 'not configured', '') }}
+        </dl>
+        <p class="card-note" style="margin-top:12px;">
+            The model is loaded once per process and reused, so a scan does not pay for a load. The
+            language model, when configured, only re-words findings that already exist; it never
+            produces a classification.
+        </p>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>
+            <h2>History storage</h2>
+        </div>
+        <div class="btn-row" style="margin-bottom:12px;">
+            <span class="{{ 'badge badge-ok' if db_available else 'badge badge-neutral' }}">
+                {{ 'Connected' if db_available else 'Not configured' }}
+            </span>
+        </div>
+        <dl>
+            {{ metric('Records stored', scans_recorded if scans_recorded is not none else 'unknown', '') }}
+            {{ metric('Collections', 'scans', '') }}
+            {{ metric('Retention', 'until deleted from the history page', '') }}
+            {{ metric('Connection string', 'MONGO_URI set' if db_available else 'MONGO_URI absent', '') }}
+        </dl>
+        <p class="card-note" style="margin-top:12px;">
+            Scanning works with or without storage. Without it the history, dashboard, analytics and
+            threat intelligence pages say they have no data rather than showing zeros as if they were
+            results.
+        </p>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <h2>Limits in force</h2>
+        </div>
+        <dl>
+            {% for label, value in limits.items() %}
+            {{ metric(label, value, '') }}
+            {% endfor %}
+            {{ metric('App version', runtime.version, '') }}
+        </dl>
+        <p class="card-note" style="margin-top:12px;">
+            Limits are set per endpoint from the environment. Exceeding one returns an HTTP 429 with a
+            plain message, not a partial verdict.
+        </p>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/><path d="M9.5 12l1.8 1.8 3.4-3.6"/></svg>
+            <h2>Security posture</h2>
+        </div>
+        <ul class="list-check">
+            <li>Outbound fetches are resolved and validated before connecting: loopback, private,
+                link-local and reserved ranges are refused, and every redirect hop is checked again.</li>
+            <li>Uploaded files are validated by extension, size and content signature, parsed in memory,
+                and never written to disk or executed.</li>
+            <li>Response headers set <code>X-Content-Type-Options</code>, <code>X-Frame-Options</code>,
+                <code>Referrer-Policy</code>, <code>Permissions-Policy</code> and a Content Security
+                Policy that forbids script execution.</li>
+            <li>The interface contains no JavaScript; the sidebar, theme switch and disclosures are
+                native HTML and CSS.</li>
+            <li>Cross-origin access: <span class="mono">{{ cors_origin }}</span></li>
+            <li>Inputs are sanitised before parsing and escaped on output; model text is stripped of
+                markup before it is displayed.</li>
+        </ul>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>
+            <h2>Interface</h2>
+        </div>
+        <p class="card-note">
+            The choice is remembered in a first-party cookie named <code>pd_theme</code>.
+            <strong>Auto</strong> clears it and follows your operating system's light or dark setting again.
+        </p>
+        <div class="btn-row" style="margin-top:14px;">
+            <a class="btn btn-ghost btn-sm {{ 'btn-primary' if theme == 'dark' }}" href="/settings?theme=dark" rel="nofollow">Dark</a>
+            <a class="btn btn-ghost btn-sm {{ 'btn-primary' if theme == 'light' }}" href="/settings?theme=light" rel="nofollow">Light</a>
+            <a class="btn btn-ghost btn-sm {{ 'btn-primary' if not theme }}" href="/settings?theme=auto" rel="nofollow">Follow system</a>
+        </div>
+        <h3 class="section-title">Accepted uploads</h3>
+        <div class="btn-row">
+            {% for ext in allowed_uploads %}<span class="badge badge-info mono">{{ ext }}</span>{% endfor %}
+        </div>
+        <p class="card-note" style="margin-top:10px;">
+            Each analyzer accepts its own subset: <code>.eml</code> and <code>.txt</code> for the message
+            parser, image formats for the QR decoder.
+        </p>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M13 5l-2 14"/></svg>
+            <h2>JSON endpoints</h2>
+        </div>
+        <dl>
+            {{ metric('POST /api/scan', '{"url": "..."} - one website', '') }}
+            {{ metric('POST /api/scan/bulk', '{"urls": [...]} - up to 50', '') }}
+            {{ metric('GET /api/history', 'stored scans, filters in the query string', '') }}
+            {{ metric('GET /api/history/&lt;id&gt;', 'one stored report', '') }}
+            {{ metric('DELETE /api/history/&lt;id&gt;', 'remove one record', '') }}
+            {{ metric('GET /api/stats', 'the same aggregates as the analytics page', '') }}
+            {{ metric('GET /health', 'status, database and model readiness', '') }}
+        </dl>
+        <p class="card-note" style="margin-top:12px;">
+            The API calls the same engine as these pages, so a verdict cannot disagree between the two.
+            No key or token is required, and none is exposed.
+        </p>
+    </section>
+</div>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 18h16M6 18V8l6-4 6 4v10"/><path d="M10 18v-4h4v4"/></svg>
+        <h2>Environment variables this build reads</h2>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Name</th><th>Effect</th><th>Required</th></tr></thead>
+            <tbody>
+                <tr><td class="mono">MONGO_URI</td><td>Scan history, dashboard, analytics and export</td><td>For history only</td></tr>
+                <tr><td class="mono">SECRET_KEY</td><td>Session and flash signing; a random value is generated per start if unset</td><td>No</td></tr>
+                <tr><td class="mono">GROQ_API_KEY</td><td>Enables the plain-language re-wording of findings</td><td>No</td></tr>
+                <tr><td class="mono">GROQ_MODEL</td><td>Which explanation model to call</td><td>No</td></tr>
+                <tr><td class="mono">RATE_LIMIT_DEFAULT</td><td>Fallback request budget</td><td>No</td></tr>
+                <tr><td class="mono">RATE_LIMIT_SCAN</td><td>Budget for scan and analyze endpoints</td><td>No</td></tr>
+                <tr><td class="mono">MAX_UPLOAD_BYTES</td><td>Ceiling for a message upload</td><td>No</td></tr>
+                <tr><td class="mono">QR_MAX_UPLOAD_BYTES</td><td>Ceiling for a QR image upload</td><td>No</td></tr>
+                <tr><td class="mono">CORS_ORIGIN</td><td>One explicit cross-origin caller; empty means same-origin only</td><td>No</td></tr>
+                <tr><td class="mono">PORT</td><td>Bind port, supplied by the platform on Render</td><td>Set by platform</td></tr>
+                <tr><td class="mono">FLASK_DEBUG</td><td>Verbose logging; also relaxes the CSP for local work</td><td>No</td></tr>
+                <tr><td class="mono">APP_VERSION</td><td>Label shown in the sidebar and /health</td><td>No</td></tr>
+            </tbody>
+        </table>
+    </div>
+    <p class="card-note" style="margin-top:12px;">
+        Add a variable to <code>.env</code> locally, or to the service's environment on Render. Restart
+        is required: these are read at process start, not per request.
+    </p>
+</section>
+
+{% endblock %}

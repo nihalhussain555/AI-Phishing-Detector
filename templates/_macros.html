@@ -1,0 +1,129 @@
+{#-
+  Shared display macros.
+
+  Two rules hold everywhere here: a verdict word always comes with the tier
+  it was computed from, and nothing renders a number that was not stored by
+  a scan. Missing values render as an explicit dash rather than a zero,
+  because 0% risk and "never scored" are different statements.
+-#}
+
+{% macro badge_prediction(value) -%}
+{%- set cls = {
+    'Safe': 'badge-safe', 'Suspicious': 'badge-suspicious',
+    'Phishing': 'badge-phishing', 'Dangerous': 'badge-danger',
+    'Unreachable': 'badge-neutral', 'Not Found': 'badge-neutral',
+    'No Real Website': 'badge-neutral', 'Not Scanned': 'badge-neutral',
+    'No QR Code': 'badge-neutral', 'Not a web link': 'badge-neutral'
+  }.get(value, 'badge-neutral') -%}
+<span class="badge {{ cls }}">{{ value or 'Unknown' }}</span>
+{%- endmacro %}
+
+{% macro badge_severity(value) -%}
+{%- set cls = {'Low': 'badge-low', 'Medium': 'badge-medium', 'High': 'badge-high',
+               'Critical': 'badge-critical', 'Unknown': 'badge-unknown'}.get(value, 'badge-unknown') -%}
+<span class="badge {{ cls }}">{{ value or 'Unknown' }}</span>
+{%- endmacro %}
+
+{% macro badge_scan_type(value) -%}
+<span class="badge badge-info">{{ {'url': 'URL', 'email': 'Email', 'qr': 'QR',
+    'website': 'Site', 'bulk': 'Bulk'}.get(value, value or 'URL') }}</span>
+{%- endmacro %}
+
+{% macro ring(score, severity, label='risk', small=False) -%}
+{%- set cls = {'Critical': 'ring-critical', 'High': 'ring-high', 'Medium': 'ring-medium',
+               'Low': 'ring-safe'}.get(severity, 'ring-neutral') -%}
+{%- set shown = (score | round | int) if score is not none else None -%}
+<div class="ring {{ cls }} {{ 'ring--sm' if small }}"
+     style="--score: {{ shown if shown is not none else 0 }}"
+     role="img" aria-label="Risk score {{ shown ~ ' out of 100' if shown is not none else 'not scored' }}">
+    <div class="ring-num">
+        <strong>{{ shown if shown is not none else '&ndash;'|safe }}</strong>
+        <span>{{ label }}</span>
+    </div>
+</div>
+{%- endmacro %}
+
+{#- A bar sized against the largest value in the set, never against a
+    fixed maximum, so a week with three scans does not look empty. -#}
+{% macro bar(label, value, peak, kind='') -%}
+{%- set pct = ((value / peak * 100) | round | int) if peak else 0 -%}
+<div class="bar-row">
+    <span class="bar-label" title="{{ label }}">{{ label }}</span>
+    <span class="bar-track"><span class="bar-fill {{ kind }}" style="width: {{ pct }}%"></span></span>
+    <span class="bar-value">{{ value }}</span>
+</div>
+{%- endmacro %}
+
+{% macro empty_state(title, body, cta_href='', cta_label='') -%}
+<div class="empty">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+         stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/>
+        <path d="M9 11.5h6"/>
+    </svg>
+    <strong>{{ title }}</strong>
+    <p>{{ body }}</p>
+    {% if cta_href %}<a class="btn btn-primary btn-sm" href="{{ cta_href }}">{{ cta_label }}</a>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- One observation from services/explain_service or an analyzer's own
+    finding list. The detail text is the engine's wording, shown unaltered. -#}
+{% macro finding(f) -%}
+<div class="finding finding-{{ f.severity or 'info' }}">
+    {% if f.severity in ['low', 'medium', 'high', 'critical'] %}
+        {{ badge_severity(f.severity | capitalize) }}
+    {% elif f.kind == 'assurance' %}
+        <span class="badge badge-ok">assurance</span>
+    {% else %}
+        <span class="badge badge-info">{{ f.kind or 'note' }}</span>
+    {% endif %}
+    <div>
+        <strong>{{ f.label }}</strong>
+        <p>{{ f.detail }}</p>
+        {% if f.evidence %}<span class="payload">{{ f.evidence }}</span>{% endif %}
+    </div>
+</div>
+{%- endmacro %}
+
+{% macro findings(items, none_text='No indicator of this kind was observed.') -%}
+{% if items %}
+<div class="findings">
+    {% for f in items %}{{ finding(f) }}{% endfor %}
+</div>
+{% else %}
+<p class="card-note">{{ none_text }}</p>
+{% endif %}
+{%- endmacro %}
+
+{#- A metric line for the evidence tables: label, then the value the
+    analyzer actually recorded. None renders a dash, never a zero. -#}
+{% macro metric(label, value, unit='') -%}
+<div class="metric-row">
+    <dt>{{ label }}</dt>
+    <dd>{{ value if value not in [none, ''] else '&ndash;'|safe }}{{ unit if value not in [none, ''] }}</dd>
+</div>
+{%- endmacro %}
+
+{#- The narrative re-words findings the deterministic engine already produced;
+    it never carries a verdict, so the source is named on the card and the
+    disabled state explains itself instead of disappearing. -#}
+{% macro narrative(n) -%}
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v10H9l-5 4V5z"/><path d="M8 9h8M8 12h5"/></svg>
+        <h2>Plain-language reading</h2>
+        <span class="spacer"></span>
+        {% if n and n.enabled %}
+        <span class="card-note">{{ n.provider }} &middot; {{ n.model }}</span>
+        {% endif %}
+    </div>
+    {% if n and n.enabled %}
+    <p>{{ n.text }}</p>
+    <p class="card-note">{{ n.role }}. The model was given only the observations above and
+        cannot change the verdict; every number on this page comes from the checks themselves.</p>
+    {% else %}
+    <p class="card-note">{{ n.reason if n else 'No narrative layer was run for this scan.' }}</p>
+    {% endif %}
+</section>
+{%- endmacro %}

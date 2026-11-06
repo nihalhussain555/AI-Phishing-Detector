@@ -1,0 +1,32 @@
+{
+  "features": 45,
+  "train_size": 4083,
+  "test_size": 1000,
+  "augmented_legit_urls": 84,
+  "new_model": {
+    "accuracy": 90.7,
+    "precision": 91.63,
+    "recall": 89.62,
+    "f1": 90.62
+  },
+  "baseline_model": {
+    "accuracy": 89.8,
+    "precision": 89.98,
+    "recall": 89.62,
+    "f1": 89.8
+  },
+  "targeted_new": {
+    "legit_flagged_phishing_pct": 12.5,
+    "lookalike_caught_pct": 100.0
+  },
+  "params": {
+    "n_estimators": 400,
+    "max_depth": 6,
+    "learning_rate": 0.08,
+    "subsample": 0.85,
+    "colsample_bytree": 0.85,
+    "reg_lambda": 1.0,
+    "random_state": 42,
+    "eval_metric": "logloss"
+  }
+}

@@ -48,6 +48,15 @@ PHISH_HINT_WORDS = {
     "reactivate", "billing", "invoice", "security", "alert", "urgent",
 }
 
+# Character substitutions phishing domains actually use to imitate a brand
+# without matching it literally: 0 for o, 1 for l, vv for w, rn for m.
+# Deliberately narrow. Mapping i->l or cl->d, for instance, would rewrite
+# real brand names too ("microsoft" -> "mlcrosoft"), which would destroy the
+# exact-match signal rather than sharpen it.
+CONFUSABLES = {
+    "0": "o", "1": "l", "$": "s", "@": "a", "5": "s", "vv": "w", "rn": "m",
+}
+
 FEATURE_NAMES = [
     "url_length", "hostname_length", "path_length",
     "has_ip", "nb_dots", "nb_hyphens", "nb_at", "nb_qm", "nb_and", "nb_eq",
@@ -58,7 +67,117 @@ FEATURE_NAMES = [
     "longest_word_length", "avg_word_length", "char_repeat",
     "domain_entropy", "tld_in_subdomain", "brand_in_url_not_domain",
     "phish_hint_count", "is_https", "digit_letter_ratio", "nb_words",
+    # Typosquatting / lookalike signals. Added as a block after the original
+    # 36 so the stored model's feature order stays readable.
+    "brand_levenshtein_distance", "is_typosquat", "brand_in_subdomain",
+    "brand_in_path_only", "confusable_in_domain", "non_ascii_host",
+    "longest_subdomain_label", "brand_hyphen_wrapped", "brand_substring_host",
 ]
+
+
+def _levenshtein(a: str, b: str) -> int:
+    """Edit distance between two short strings, capped at 4.
+
+    Callers only ever ask "is this label within a couple of edits of a
+    brand?", so the row minimum is checked each pass and anything further
+    than 4 comes back as 4. Keeps this cheap enough to run per URL on
+    Render's free tier.
+    """
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 3:
+        return 4
+    prev = list(range(lb + 1))
+    for i in range(1, la + 1):
+        cur = [i] + [0] * lb
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+        if min(cur) > 3:
+            return 4
+        prev = cur
+    return prev[lb]
+
+
+def _deconfuse(s: str) -> str:
+    out = s
+    for src, dst in CONFUSABLES.items():
+        out = out.replace(src, dst)
+    return out
+
+
+def _brand_distance(label: str, brands=None):
+    """Closest normalised raw distance from *label* to a watched brand.
+
+    Returns (distance, brand, exact). Comparison is on the label as typed:
+    de-confusion is handled separately by _confused_brand_match so that a
+    lookalike ("paypa1") and the genuine article ("paypal") do not collapse
+    into the same value and throw away the distinction that matters.
+    """
+    if not label:
+        return 1.0, None, False
+    brands = brands if brands is not None else COMMON_BRANDS
+    if label in brands:
+        return 0.0, label, True
+    best, best_brand = 1.0, None
+    for brand in brands:
+        d = _levenshtein(label, brand)
+        if d <= 3:
+            scaled = d / max(len(brand), 1)
+            if scaled < best:
+                best, best_brand = min(scaled, 0.999), brand
+    return round(best, 4), best_brand, False
+
+
+def _confused_brand_match(label: str) -> int:
+    """1 when *label* is a homoglyph/digit-substitution of a watched brand.
+
+    "paypa1" and "paypaI" normalise to "paypal" while their raw distance is
+    non-zero, so this flags the lookalike without erasing exact matches.
+    """
+    if not label or label in COMMON_BRANDS:
+        return 0
+    norm = _deconfuse(label)
+    return 1 if norm in COMMON_BRANDS else 0
+
+
+def _first_difference(a: str, b: str):
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return i
+    return None
+
+
+def is_deliberate_lookalike(token: str, brand: str, distance: float) -> bool:
+    """Whether a near-match reads as engineered rather than coincidental.
+
+    Edit distance alone over-triggers on short brands: "apply" is one edit
+    from "apple", so a plain English word becomes an impersonation claim.
+    Substitutions a kit actually makes put a digit or a lookalike letter in
+    the middle of the name ("paypa1", "rnicrosoft", "g00gle"), which is what
+    this looks for. A single differing LETTER in the final position is left
+    unclaimed - that is where ordinary words collide with brands.
+
+    Used by the explanation layer only; the trained model keeps using the
+    raw distance feature, where the classifier itself learns to discount it.
+    """
+    if not token or not brand:
+        return False
+    if _confused_brand_match(token):
+        return True
+    if token == brand:
+        return False
+    position = _first_difference(token, brand)
+    if position is None:
+        return len(token) != len(brand)
+    if distance >= 2 / max(len(brand), 1) and distance <= 0.34:
+        # Two or more differences in a name this short is not a word.
+        return True
+    differing = token[position]
+    return position != len(token) - 1 or not differing.isalpha()
+
+
 
 
 def _shannon_entropy(s: str) -> float:
@@ -123,6 +242,65 @@ def extract_features(url: str) -> list:
 
     phish_hint_count = sum(1 for w in PHISH_HINT_WORDS if w in url.lower())
 
+    # --- Typosquatting / lookalike block ---------------------------------
+    # A phishing domain usually does not contain the brand at all; it
+    # *resembles* it. Checking the registrable domain and every subdomain
+    # label catches both "paypal.com" (typo in the domain) and
+    # "paypal.com.secure-login.xyz" (real brand buried in subdomains).
+    host_labels = [label for label in hostname.split(".") if label]
+    subdomain_labels = list(subdomain_parts)
+    # Compare per hyphen-separated token, not per whole label. "paypal" is a
+    # dead giveaway inside "paypal-secure-login", yet the full string sits
+    # far more than three edits away from the brand - measuring whole labels
+    # would miss the single most common lookalike layout.
+    host_tokens = [t for t in re.split(r"[-.]", hostname) if t and t != "www"]
+    domain_tokens = [t for t in re.split(r"-", domain) if t]
+    checked_tokens = list(dict.fromkeys(domain_tokens + subdomain_labels + host_tokens))
+    dist, matched_brand, exact = 1.0, None, False
+    for token in checked_tokens:
+        d, b, e = _brand_distance(token)
+        if d < dist:
+            dist, matched_brand, exact = d, b, e
+    # Exact brand in the registrable domain is legitimate; an exact brand
+    # only in a subdomain is the classic "domain confusion" layout.
+    brand_exact_in_domain = exact and matched_brand == domain
+    typosquat = 1 if (matched_brand and not exact and dist <= 0.34) else 0
+
+    # A watched brand embedded anywhere in the host that is not the actual
+    # registrable domain ("paypal-secure-login.xyz", "appleid.com.kit.tk").
+    brand_substring_host = 0
+    if matched_brand and not brand_exact_in_domain and matched_brand in hostname:
+        brand_substring_host = 1
+
+    brand_in_subdomain = 0
+    if matched_brand and not brand_exact_in_domain and subdomain_labels:
+        brand_in_subdomain = 1 if any(
+            matched_brand in _deconfuse(l) or _levenshtein(l, matched_brand) <= 2
+            for l in subdomain_labels) else 0
+
+    path_query = (path + "?" + full_query).lower()
+    brand_in_path_only = 0
+    if matched_brand and not brand_exact_in_domain and matched_brand in path_query:
+        brand_in_path_only = 1
+
+    confusable_in_domain = 1 if any(
+        _confused_brand_match(t) for t in (domain_tokens + subdomain_labels + host_tokens)) else 0
+    non_ascii_host = 1 if any(ord(c) > 127 for c in hostname) else 0
+    longest_subdomain_label = max((len(l) for l in subdomain_labels), default=0)
+
+    # "paypal-verify", "secure-paypal", "paypal-login-verify": brand glued
+    # to a hyphenated security word is a very common kit naming scheme.
+    brand_hyphen_wrapped = 0
+    if matched_brand and not brand_exact_in_domain:
+        for label in subdomain_labels + host_tokens:
+            if label != matched_brand and matched_brand in label and "-" in label:
+                brand_hyphen_wrapped = 1
+                break
+        # A hyphenated host that merely starts or ends with the brand counts
+        # too, since the brand token itself is what the distance matched on.
+        if not brand_hyphen_wrapped and "-" in hostname and matched_brand in host_tokens:
+            brand_hyphen_wrapped = 1
+
     features = {
         "url_length": len(url),
         "hostname_length": len(hostname),
@@ -160,6 +338,15 @@ def extract_features(url: str) -> list:
         "is_https": 1 if url.lower().startswith("https") else 0,
         "digit_letter_ratio": digits_in_url / letters_in_url if letters_in_url else 0,
         "nb_words": len(words),
+        "brand_levenshtein_distance": dist,
+        "is_typosquat": typosquat,
+        "brand_in_subdomain": brand_in_subdomain,
+        "brand_in_path_only": brand_in_path_only,
+        "confusable_in_domain": confusable_in_domain,
+        "non_ascii_host": non_ascii_host,
+        "longest_subdomain_label": longest_subdomain_label,
+        "brand_hyphen_wrapped": brand_hyphen_wrapped,
+        "brand_substring_host": brand_substring_host,
     }
 
     return [features[name] for name in FEATURE_NAMES]

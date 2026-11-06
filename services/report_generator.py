@@ -11,7 +11,9 @@ class ReportGenerator:
             "summary": {
                 "url": risk_result.get("url"),
                 "classification": risk_result.get("classification"),
-                "risk_score": risk_result.get("overall_risk_score")
+                "risk_score": risk_result.get("overall_risk_score"),
+                "severity": risk_result.get("severity", "Unknown"),
+                "confidence": risk_result.get("confidence")
             },
             "reasoning": risk_result.get("reasoning", []),
             "details": {

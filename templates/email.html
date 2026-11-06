@@ -1,0 +1,115 @@
+{% extends 'base.html' %}
+
+{% block title %}Email Phishing Analyzer &middot; AI Phishing Detector{% endblock %}
+
+{% block content %}
+
+<div class="page-head">
+    <span class="eyebrow">Message analysis</span>
+    <h1>Email <span class="gradient-text">Phishing Analyzer</span></h1>
+    <p>
+        Paste a message's source or upload the <code>.eml</code> file. The parser reads headers,
+        links, wording and attachment metadata. Nothing is opened, executed or fetched &mdash; the
+        destinations inside the message are analysed as text.
+    </p>
+</div>
+
+{% if error %}
+<div class="error-box" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><circle cx="12" cy="16.4" r=".85" fill="currentColor"/>
+    </svg>
+    <div>
+        <h2>{{ error }}</h2>
+        <p>Fix the input and submit again; nothing was recorded for this attempt.</p>
+    </div>
+</div>
+{% endif %}
+
+<div class="drop-row">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 19h16"/></svg>
+            <h2>Upload the message file</h2>
+        </div>
+        <form action="/email" method="POST" enctype="multipart/form-data">
+            <div class="field">
+                <label for="message_file">.eml or .txt file</label>
+                <input type="file" id="message_file" name="message_file" accept=".eml,.txt" required>
+                <p class="hint">
+                    Save the message from your mail client first ("Save as", "Export as .eml"), then
+                    upload that file here. Ceiling: {{ upload_kb }} KB. Only the bytes are parsed in
+                    memory; the file is never written to disk and never opened.
+                </p>
+            </div>
+            <div class="btn-row" style="margin-top:16px;">
+                <button type="submit" class="btn btn-primary">Analyse message</button>
+            </div>
+        </form>
+    </section>
+
+    <section class="card paste-form">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+            <h2>Or paste the source</h2>
+        </div>
+        <form action="/email" method="POST">
+            <div class="field">
+                <label for="message_text">Full message source, headers included</label>
+                <textarea id="message_text" name="message_text" rows="14" maxlength="{{ paste_chars }}"
+                          placeholder="From: &#34;Account Team&#34; &lt;no-reply@example.com&gt;&#10;Subject: Verify your account&#10;&#10;Your account will be suspended within 24 hours...">{{ pasted or '' }}</textarea>
+                <p class="hint">
+                    Paste <em>Show original</em> / <em>View source</em> output so the headers are
+                    available. A body-only paste still gets parsed, but without headers the sender,
+                    SPF/DKIM/DMARC and reply-to checks have nothing to read, and the report says so.
+                </p>
+            </div>
+            <div class="btn-row" style="margin-top:16px;">
+                <button type="submit" class="btn btn-primary">Analyse pasted message</button>
+            </div>
+        </form>
+    </section>
+</div>
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/></svg>
+            <h2>What is checked</h2>
+        </div>
+        <ul class="steps">
+            <li><span><strong>Sender identity</strong> &mdash; the From address, its registrable domain,
+                brand-impostor spellings, reply-to and Return-Path divergence.</span></li>
+            <li><span><strong>Authentication results</strong> &nbsp;&mdash; SPF, DKIM and DMARC verdicts
+                exactly as this copy of the message reports them. An absent header is recorded as
+                absent, never as a pass or a failure.</span></li>
+            <li><span><strong>Every link</strong> &mdash; scored by the URL classifier plus 45 structural
+                rules, with bare IPs, lookalikes, shorteners and non-web schemes called out.</span></li>
+            <li><span><strong>Persuasion language</strong> &mdash; urgency, threats, false authority,
+                credential requests, payment redirection and prize wording, grouped by the pressure applied.</span></li>
+            <li><span><strong>Attachment metadata</strong> &mdash; declared names, types, sizes and whether
+                an archive is password-protected. Contents are never unpacked.</span></li>
+            <li><span><strong>Hidden text</strong> &mdash; HTML constructs that hide copy from the reader
+                while search engines or filters see it.</span></li>
+        </ul>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.3" r=".8" fill="currentColor"/></svg>
+            <h2>What this cannot tell you</h2>
+        </div>
+        <ul class="list-plain">
+            <li>Link destinations are not fetched here. Use the <a href="/">URL scanner</a> on an
+                address from the message to have its page inspected.</li>
+            <li>An attachment's declared name is not proof of its contents; a file named
+                <code>invoice.pdf.exe</code> is flagged by name, and the payload stays unread.</li>
+            <li>Authentication headers travel with the message and can be stripped by forwarders, so
+                a pass is evidence about this copy, not about the sender's domain in general.</li>
+            <li>Domain registration age and third-party reputation feeds are not consulted, so no
+                result on this page claims to know them.</li>
+        </ul>
+    </section>
+</div>
+
+{% endblock %}

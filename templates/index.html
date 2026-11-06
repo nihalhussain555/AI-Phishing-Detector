@@ -1,31 +1,109 @@
 {% extends 'base.html' %}
 
+{% block title %}URL Scanner &middot; AI Phishing Detector{% endblock %}
+
 {% block content %}
 
-<div class="container">
-    <div class="glass-card fade-in">
-        <h1>Website Security <span class="gradient-text">Scanner</span></h1>
-        
-        <p class="subtitle">
-            Just type a website name or domain — no "https://" needed. We'll figure out the rest.
-        </p>
+<section class="scan-panel rise-in">
+    <div class="dash-scan">
+        <div>
+            <span class="eyebrow">Live scanner</span>
+            <h1>Website <span class="gradient-text">Phishing Scanner</span></h1>
+            <p>
+                Enter a domain or full address. The engine resolves it, inspects the transport,
+                reads the delivered page passively and scores the URL structure with a trained
+                45-feature classifier &mdash; then explains which of those observations produced
+                the verdict.
+            </p>
 
-        <form action="/scan" method="POST">
-            <div class="input-group">
-                <input
-                    type="text"
-                    name="url"
-                    placeholder="example.com"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    inputmode="url"
-                    required
-                >
-                <button type="submit">Scan Now</button>
+            {% if error %}
+            <div class="error-box" role="alert">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                     stroke-linecap="round"><path d="M12 4l8.5 15H3.5L12 4z"/><path d="M12 9.5v4.2"/><circle cx="12" cy="16.6" r=".8" fill="currentColor"/></svg>
+                <div><h2>{{ error }}</h2></div>
             </div>
-        </form>
+            {% endif %}
+
+            <form class="scan-form" action="/scan" method="POST">
+                <label class="sr-only" for="url">Website address</label>
+                <input id="url" name="url" type="text" placeholder="example.com"
+                       autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"
+                       maxlength="2048" required
+                       pattern="^(https?://)?([\w-]+\.)+[A-Za-z]{2,}(:\d{2,5})?(/\S*)?$"
+                       title="A domain or full web address, for example example.com or https://example.com/login">
+                <button type="submit" class="btn-primary">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                         stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg>
+                    Analyse address
+                </button>
+            </form>
+
+            <div class="scan-meta">
+                <span class="chip">
+                    <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/></svg>
+                    Internal and loopback targets are refused before the socket opens
+                </span>
+                <span class="chip">Nothing downloaded here is executed</span>
+                <span class="chip">No account, no tracking</span>
+            </div>
+        </div>
+
+        <div class="radar" aria-hidden="true"><i></i></div>
     </div>
+</section>
+
+<div class="split split-wide">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round"><path d="M4 19h16"/><path d="M5 16l4-6 3.5 4L18 6"/></svg>
+            <h2>How a verdict is reached</h2>
+        </div>
+        <ol class="steps">
+            <li><div><strong>Address structure.</strong> The URL is scored by the trained XGBoost
+                classifier over all 45 lexical features: IP literals, lookalike and confusable
+                brands, subdomain depth, suspicious TLDs, credential wording, ports, length.</div></li>
+            <li><div><strong>Transport.</strong> The certificate the server actually presents is
+                read for issuer and expiry, and HTTPS is checked on the address that finally
+                loaded, after every redirect hop has been re-validated.</div></li>
+            <li><div><strong>Page content.</strong> The delivered HTML is parsed statically:
+                credential forms and where they post, hidden text, external scripts, branding
+                that does not match the domain.</div></li>
+            <li><div><strong>Combined risk.</strong> The three signals are weighted into a
+                0&ndash;100 score, a Low/Medium/High/Critical tier and a Safe / Suspicious /
+                Dangerous classification, each with the reasoning recorded.</div></li>
+        </ol>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>
+            <h2>Other analyzers</h2>
+        </div>
+        <div class="tool-cards">
+            <a class="tool-card" href="/email">
+                <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M12 3l8 4v6c0 4-3.4 7.4-8 8.6C7.4 20.4 4 17 4 13V7l8-4z"/><path d="M9 12h6M9 15h4"/></svg>
+                <strong>Email</strong>
+                <span>Paste a message or upload the .eml. Sender, links, lure wording and attachment metadata.</span>
+            </a>
+            <a class="tool-card" href="/qr">
+                <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><path d="M13.5 13.5h3v3M20.5 20.5h-4"/></svg>
+                <strong>QR code</strong>
+                <span>Decode the picture and read the address it hides, without opening anything.</span>
+            </a>
+            <a class="tool-card" href="/verify">
+                <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M9 4h6a2 2 0 012 2v13l-4-2-4 2V6a2 2 0 012-2z"/></svg>
+                <strong>Fact check</strong>
+                <span>Match a claim against named news sources and see the passages retrieved.</span>
+            </a>
+            <a class="tool-card" href="/threat-intel">
+                <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+                <strong>Threat intel</strong>
+                <span>Which indicators actually fired across your stored scans, and how often.</span>
+            </a>
+        </div>
+    </section>
 </div>
 
 {% endblock %}

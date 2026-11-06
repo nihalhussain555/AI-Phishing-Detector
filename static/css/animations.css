@@ -1,47 +1,37 @@
-.fade-in{
-    animation:fadeIn 1s ease-in-out;
+/* =====================================================================
+   Keyframes and motion utilities. Everything here is decorative: no
+   animation is used to imply that work is happening when it is not.
+   ===================================================================== */
+
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+@keyframes rise {
+    from { opacity: 0; transform: translateY(14px); }
+    to   { opacity: 1; transform: none; }
 }
 
-.slide-up{
-    animation:slideUp 0.8s ease;
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes grow-y { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes sweep  { 0% { left: -30%; } 60%, 100% { left: 110%; } }
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .45; }
+}
+@keyframes radar {
+    0% { transform: rotate(0deg); opacity: .9; }
+    100% { transform: rotate(360deg); opacity: .9; }
 }
 
-.pulse{
-    animation:pulse 2s infinite;
-}
+.fade-in { animation: fade-in .6s ease both; }
+.rise-in { animation: rise .55s cubic-bezier(.2, .8, .3, 1) both; }
 
-@keyframes fadeIn{
-    from{
-        opacity:0;
-    }
-
-    to{
-        opacity:1;
-    }
-}
-
-@keyframes slideUp{
-    from{
-        transform:translateY(50px);
-        opacity:0;
-    }
-
-    to{
-        transform:translateY(0);
-        opacity:1;
-    }
-}
-
-@keyframes pulse{
-    0%{
-        transform:scale(1);
-    }
-
-    50%{
-        transform:scale(1.05);
-    }
-
-    100%{
-        transform:scale(1);
-    }
-}
+/* Staggered entrance for card grids, pure CSS via :nth-child. */
+.stagger > * { animation: rise .5s cubic-bezier(.2, .8, .3, 1) both; }
+.stagger > *:nth-child(1) { animation-delay: .02s; }
+.stagger > *:nth-child(2) { animation-delay: .07s; }
+.stagger > *:nth-child(3) { animation-delay: .12s; }
+.stagger > *:nth-child(4) { animation-delay: .17s; }
+.stagger > *:nth-child(5) { animation-delay: .22s; }
+.stagger > *:nth-child(6) { animation-delay: .27s; }
+.stagger > *:nth-child(7) { animation-delay: .32s; }
+.stagger > *:nth-child(8) { animation-delay: .37s; }

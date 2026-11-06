@@ -1,52 +1,153 @@
 {% extends 'base.html' %}
+{% from '_macros.html' import badge_prediction, badge_severity, badge_scan_type, empty_state %}
+
+{% block title %}Scan History &middot; AI Phishing Detector{% endblock %}
 
 {% block content %}
 
-<div class="container">
+{% set export_args = dict(q=filters.q or None, severity=filters.severity or None, type=filters.type or None) %}
 
-    <h1>Scan History</h1>
-    <p class="subtitle">Your most recent website scans, newest first.</p>
+<div class="page-head">
+    <span class="eyebrow">Recorded scans</span>
+    <h1>Scan <span class="gradient-text">History</span></h1>
+    <p>
+        Every row is a scan this deployment actually completed and stored. Opening a report shows the
+        evidence as it was recorded at scan time; the page is never re-fetched, so a site that changed
+        since cannot silently rewrite history.
+    </p>
+</div>
 
-    {% if db_error %}
-    <div class="error-box" style="max-width:600px;margin:20px auto 0;">
-        {{ db_error }}
+{% if db_error %}
+<div class="error-box" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <path d="M12 4l8.5 15H3.5L12 4z"/><path d="M12 9.5v4.2"/><circle cx="12" cy="16.6" r=".8" fill="currentColor"/>
+    </svg>
+    <div>
+        <h2>History is unavailable</h2>
+        <p>{{ db_error }} Scanning itself is unaffected &mdash; only storage and these views need a database.</p>
     </div>
-    {% elif not scans %}
-    <div class="empty-state">
-        <p>No scans yet. Run your first scan from the <a href="/" class="btn-link" style="margin-top:15px;">Web Scan</a> page.</p>
+</div>
+{% endif %}
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+        <h2>Filter</h2>
+        <span class="spacer"></span>
+        <span class="card-note">{{ total }} record(s) match</span>
     </div>
-    {% else %}
-    <div class="table-wrapper fade-in">
+    <form action="/history" method="GET" class="field-row">
+        <div class="field">
+            <label for="f-q">Address, sender or subject contains</label>
+            <input id="f-q" type="search" name="q" value="{{ filters.q or '' }}" maxlength="200"
+                   placeholder="example.com" autocomplete="off">
+        </div>
+        <div class="field">
+            <label for="f-severity">Severity</label>
+            <select id="f-severity" name="severity">
+                <option value="">Any</option>
+                {% for sev in ['Low', 'Medium', 'High', 'Critical'] %}
+                <option value="{{ sev }}" {{ 'selected' if filters.severity == sev }}>{{ sev }}</option>
+                {% endfor %}
+                <option value="Unknown" {{ 'selected' if filters.severity == 'Unknown' }}>Unknown / inconclusive</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="f-type">Scan type</label>
+            <select id="f-type" name="type">
+                <option value="">Any</option>
+                {% for t, label in [('url', 'URL'), ('email', 'Email'), ('qr', 'QR code'),
+                                    ('website', 'Website'), ('bulk', 'Bulk')] %}
+                <option value="{{ t }}" {{ 'selected' if filters.type == t }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label>&nbsp;</label>
+            <div class="btn-row">
+                <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+                {% if filters.q or filters.severity or filters.type %}
+                <a class="btn btn-ghost btn-sm" href="/history">Clear</a>
+                {% endif %}
+            </div>
+        </div>
+    </form>
+</section>
+
+{% if scans %}
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9h17M9 9v11"/></svg>
+        <h2>Records</h2>
+        <span class="spacer"></span>
+        <div class="btn-row">
+            <a class="btn btn-ghost btn-sm" href="{{ url_for('history.export_csv', **export_args) }}">Export CSV</a>
+            <a class="btn btn-ghost btn-sm" href="{{ url_for('history.export_pdf', **export_args) }}">Summary PDF</a>
+        </div>
+    </div>
+
+    <div class="table-wrap">
         <table>
-            <tr>
-                <th>URL</th>
-                <th>Prediction</th>
-                <th>Risk Score</th>
-                <th>Scanned At</th>
-            </tr>
-
-            {% for scan in scans %}
-            <tr>
-                <td class="url-cell">{{ scan.url }}</td>
-                <td>
-                    {% if scan.prediction in ["Phishing", "Dangerous"] %}
-                        <span class="status-badge danger" style="font-size:0.85rem;padding:4px 12px;">{{ scan.prediction }}</span>
-                    {% elif scan.prediction in ["Suspicious", "Unreachable", "Not Found", "No Real Website"] %}
-                        <span class="status-badge suspicious" style="font-size:0.85rem;padding:4px 12px;">{{ scan.prediction }}</span>
-                    {% elif scan.prediction == "Safe" %}
-                        <span class="status-badge safe" style="font-size:0.85rem;padding:4px 12px;">{{ scan.prediction }}</span>
-                    {% else %}
-                        <span class="status-badge suspicious" style="font-size:0.85rem;padding:4px 12px;">{{ scan.prediction }}</span>
-                    {% endif %}
-                </td>
-                <td>{{ scan.risk_score }}%</td>
-                <td>{{ scan.created_at.strftime('%d %b %Y, %H:%M') if scan.created_at else '-' }}</td>
-            </tr>
-            {% endfor %}
+            <caption>
+                Showing {{ scans | length }} of {{ total }} matching scan(s), newest first.
+                Export links carry the filters above.
+            </caption>
+            <thead>
+                <tr>
+                    <th>Target</th>
+                    <th>Type</th>
+                    <th>Verdict</th>
+                    <th>Severity</th>
+                    <th class="num">Risk</th>
+                    <th class="num">Conf.</th>
+                    <th>Scanned</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for scan in scans %}
+                <tr>
+                    <td class="url-cell" title="{{ scan.url or scan.subject or '' }}">
+                        <a href="/history/{{ scan._id }}">{{ scan.url or scan.subject or 'no address recorded' }}</a>
+                    </td>
+                    <td>{{ badge_scan_type(scan.scan_type) }}</td>
+                    <td>{{ badge_prediction(scan.prediction) }}</td>
+                    <td>{{ badge_severity(scan.severity) }}</td>
+                    <td class="num">{{ scan.risk_score }}</td>
+                    <td class="num">{{ scan.confidence if scan.confidence is defined and scan.confidence is not none else '&ndash;'|safe }}</td>
+                    <td class="card-note">{{ scan.created_at.strftime('%d %b %Y, %H:%M') if scan.created_at else '-' }}</td>
+                    <td>
+                        <div class="cell-actions">
+                            <a class="btn btn-ghost btn-sm" href="/history/{{ scan._id }}">Open</a>
+                            <a class="btn btn-ghost btn-sm" href="/history/{{ scan._id }}/report.pdf">PDF</a>
+                            <form action="/history/{{ scan._id }}/delete" method="POST">
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
         </table>
     </div>
-    {% endif %}
+</section>
 
-</div>
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.3" r=".8" fill="currentColor"/></svg>
+        <h2>About deletion</h2>
+    </div>
+    <p class="card-note">
+        Delete removes exactly the one record its button names; the id is validated before it reaches
+        the database. There is no bulk purge and no JavaScript confirmation, so a click is the whole
+        of the action &mdash; take the CSV export first if this window matters to you.
+    </p>
+</section>
+
+{% elif not db_error %}
+    {{ empty_state('No scans match',
+                   'Either nothing has been scanned yet, or the filter above excludes every record. Try clearing it.',
+                   '/', 'Run a scan') }}
+{% endif %}
 
 {% endblock %}

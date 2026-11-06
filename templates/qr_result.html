@@ -1,0 +1,165 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import badge_prediction, badge_severity, ring, findings, metric, narrative %}
+
+{% block title %}QR Report &middot; AI Phishing Detector{% endblock %}
+
+{% block content %}
+
+{% set s = report.summary %}
+{% set d = report.details %}
+{% set ex = report.explanation %}
+
+<div class="crumbs">
+    <a href="/qr">QR scanner</a><span>/</span>
+    <span>Report {{ report.scan_id[:8] if report.scan_id else 'not stored' }}</span>
+    {% if stored %}<span>/</span><span>as recorded at scan time</span>{% endif %}
+</div>
+
+<div class="page-head">
+    <span class="eyebrow">Decoded payload report</span>
+    <h1>QR Code <span class="gradient-text">Result</span></h1>
+    <p>{{ ex.headline if ex else 'What this image contained and what was made of it.' }}</p>
+</div>
+
+<section class="card fade-in">
+    <div class="verdict-head">
+        {{ ring(s.risk_score, s.severity, 'risk score') }}
+        <div class="verdict-text">
+            <div class="btn-row">
+                {{ badge_prediction(s.classification) }}
+                {{ badge_severity(s.severity) }}
+                <span class="badge badge-info">QR &middot; {{ s.codes_found }} code(s)</span>
+            </div>
+            <p class="subject" title="{{ s.destination or '' }}">{{ s.destination or 'no web destination inside the code(s)' }}</p>
+            {% if ex %}<p class="headline">{{ ex.headline }}</p>{% endif %}
+            <div class="score-line">
+                <span>Structural risk <strong class="mono">{{ s.risk_score }}/100</strong></span>
+                <div class="progress">
+                    <div class="progress-bar {{ 'danger-bar' if s.risk_score >= 70 else 'suspicious-bar' if s.risk_score >= 40 else 'safe-bar' }}"
+                         style="width: {{ s.risk_score }}%;"></div>
+                </div>
+                <span>Confidence <strong class="mono">{{ s.confidence }}%</strong></span>
+            </div>
+            <p class="card-note">
+                {{ ex.summary if ex and ex.summary else 'Scored from the address inside the code, not from a page that was opened.' }}
+            </p>
+        </div>
+    </div>
+
+    <div class="btn-row" style="margin-top:18px;">
+        {% if report.scan_id %}
+        <a class="btn btn-ghost btn-sm" href="/history/{{ report.scan_id }}/report.pdf">Download PDF report</a>
+        {% endif %}
+        <a class="btn btn-ghost btn-sm" href="/history">Scan history</a>
+        <a class="btn btn-primary btn-sm" href="/qr">Check another code</a>
+    </div>
+</section>
+
+{{ narrative(ex.narrative if ex else none) }}
+
+{% if d.codes %}
+<section>
+    <h2 class="section-title">Decoded payloads</h2>
+    <div class="grid grid-2 stagger">
+        {% for c in d.codes %}
+        <article class="code-card">
+            <span class="kind">{{ c.kind }}</span>
+            <h3>{{ c.meaning }}</h3>
+            <span class="payload">{{ c.payload }}</span>
+
+            {% if c.rejected %}
+            <p class="card-note">Not scored: {{ c.rejected }}</p>
+            {% elif c.destination %}
+            <dl>
+                {{ metric('Host', c.host or 'n/a', '') }}
+                {{ metric('Classifier score', c.ml_risk ~ '%', '') }}
+                {{ metric('Structural risk', c.structural_risk ~ '/100', '') }}
+                {% if c.final_destination %}{{ metric('Resolves to', c.final_destination, '') }}{% endif %}
+            </dl>
+            {% if c.indicators %}
+            <div class="btn-row">
+                {% for ind in c.indicators %}<span class="badge badge-high">{{ ind }}</span>{% endfor %}
+            </div>
+            {% endif %}
+            {% if c.shortener_resolution and c.shortener_resolution.expanded and c.shortener_resolution.crosses_organisations %}
+            <p class="card-note">The shortener hands off to a different organisation after
+                {{ c.shortener_resolution.hops }} redirect(s), so the printed brand and the page that
+                loads are not run by the same party.</p>
+            {% endif %}
+            {% if c.shortener_resolution and c.shortener_resolution.blocked %}
+            <p class="card-note">Shortener not followed: {{ c.shortener_resolution.reason }}</p>
+            {% endif %}
+            <form action="/scan" method="POST">
+                <input type="hidden" name="url" value="{{ c.destination }}">
+                <button type="submit" class="btn btn-ghost btn-sm">Open this address in the website scanner</button>
+            </form>
+            {% else %}
+            <p class="card-note">This payload is not a web address, so there is no site to scan. It is
+                shown exactly as decoded; nothing it asks your device to do has been carried out.</p>
+            {% endif %}
+        </article>
+        {% endfor %}
+    </div>
+</section>
+{% else %}
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 015.1 .9c0 1.7-2.6 2.1-2.6 3.6"/><circle cx="12" cy="17" r=".8" fill="currentColor"/></svg>
+        <h2>Nothing was decoded</h2>
+    </div>
+    <p class="card-note">{{ report.reasoning[0] if report.reasoning else 'No payload was recovered from this image.' }}</p>
+    <p class="card-note" style="margin-top:8px;">
+        This is an absent result, not a clean one: no address was found, so nothing was judged safe.
+        Re-shoot the code closer and square-on, or upload the original file rather than a photo of a screen.
+    </p>
+</section>
+{% endif %}
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/></svg>
+            <h2>Findings</h2>
+            <span class="spacer"></span>
+            <span class="card-note">{{ ex.findings | length if ex else 0 }} recorded</span>
+        </div>
+        {% if ex %}
+            {{ findings(ex.findings, 'No indicator was recorded against this payload.') }}
+        {% else %}
+            <ul class="list-plain">{% for line in report.reasoning %}<li>{{ line }}</li>{% endfor %}</ul>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M8 12h8"/></svg>
+            <h2>Decoding record</h2>
+        </div>
+        <div class="image-chip">
+            <span>{{ d.image.width_px }} &times; {{ d.image.height_px }} px</span>
+            <span>{{ (d.image.bytes / 1024) | round(1) }} KB</span>
+            <span>{{ d.image.passes | length }} pass(es) matched</span>
+        </div>
+        {% if d.image.passes %}
+        <p class="card-note" style="margin-top:12px;">
+            Which render pass and which reader recovered each code:
+            {% for p in d.image.passes %}<code>{{ p }}</code>{{ ', ' if not loop.last }}{% endfor %}
+        </p>
+        {% endif %}
+        <p class="card-note" style="margin-top:10px;">
+            Source image: {{ filename or 'upload' }}. The file itself was not stored; only this
+            decoding record and the verdict are kept in history.
+        </p>
+
+        {% if ex %}
+        <h3 class="section-title">Limits</h3>
+        <ul class="list-plain">{% for c in ex.caveats %}<li>{{ c }}</li>{% endfor %}</ul>
+        {% if ex.recommended_actions %}
+        <h3 class="section-title">Recommended</h3>
+        <ul class="list-check">{% for a in ex.recommended_actions %}<li>{{ a }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% endif %}
+    </section>
+</div>
+
+{% endblock %}

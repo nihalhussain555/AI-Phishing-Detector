@@ -1,12 +1,23 @@
+{#-
+  The security operations shell: sidebar, top bar, content slot.
+
+  Everything interactive here is native HTML, not script:
+    * the mobile sidebar is a checkbox + labels, styled with :checked
+    * the search field is a GET form that feeds /history?q=
+    * the theme switch is a pair of links carrying ?theme=, remembered in a
+      cookie by app.py so the choice survives navigation with no JS
+-#}
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{{ theme or 'auto' }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Phishing Detector & News Verification</title>
+    <meta name="color-scheme" content="dark light">
+    <meta name="description" content="AI Phishing Detector - URL, email and QR code threat analysis with explainable verdicts.">
+    <title>{% block title %}AI Phishing Detector{% endblock %}</title>
 
-    <!-- Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
@@ -14,39 +25,162 @@
 </head>
 <body>
 
-    <nav>
-        <div class="logo">
-            <span class="gradient-text">AI Phishing Detector</span>
+<input type="checkbox" id="navOpen" class="nav-switch" aria-hidden="true" tabindex="-1">
+
+{% set path = request.path %}
+{% macro nav(href, label, icon, tag='') %}
+<a class="nav-link {{ 'is-active' if (path == href or (href != '/' and path.startswith(href))) }}"
+   href="{{ href }}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icon }}</svg>
+    <span>{{ label }}</span>
+    {% if tag %}<span class="tag">{{ tag }}</span>{% endif %}
+</a>
+{% endmacro %}
+
+{#- A theme change must not cost you the filter you were looking at, so the
+    links rebuild the current query string minus any previous theme value. -#}
+{% macro theme_link(name, label) -%}
+    {%- set keep = dict(request.args) -%}
+    {%- set _ = keep.pop('theme', none) -%}
+    {%- set pairs = [] -%}
+    {%- for k, v in keep.items() -%}
+        {%- set _ = pairs.append(k ~ '=' ~ (v | urlencode)) -%}
+    {%- endfor -%}
+    {%- set joined = pairs | join('&') -%}
+    {%- set qs = ('?' ~ joined ~ '&theme=' ~ name) if joined else ('?theme=' ~ name) -%}
+    {#- "Auto" is the state where no choice is stored, so it is the active
+        one whenever the stored value is neither of the two named themes. -#}
+    {%- set on = theme == name or (name == 'auto' and theme not in ['dark', 'light']) -%}
+<a class="{{ 'is-on' if on }}" rel="nofollow" href="{{ path }}{{ qs }}">{{ label }}</a>
+{%- endmacro %}
+
+<div class="soc-shell">
+
+    <aside class="sidebar">
+        <div class="brand">
+            <span class="brand-mark">
+                <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor"
+                     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7-4.1-1.4-7-5.3-7-9.7V6l7-3z"/>
+                    <path d="M9.2 12.2l2 2 3.6-4"/>
+                </svg>
+            </span>
+            <span class="brand-text">
+                <strong>Phishing Detector</strong>
+                <span>SOC Console</span>
+            </span>
         </div>
 
-        <button class="nav-toggle" id="navToggle" aria-label="Toggle menu" aria-expanded="false">
-            <span></span><span></span><span></span>
-        </button>
+        <nav class="nav-group" aria-label="Detection tools">
+            <h4>Scan</h4>
+            {{ nav('/', 'URL Scanner', '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 3.1 2.6 15.8 0 18M12 3c-2.6 3.1-2.6 15.8 0 18"/>') }}
+            {{ nav('/email', 'Email Analyzer', '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/>') }}
+            {{ nav('/qr', 'QR Code Scanner', '<rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><path d="M13.5 13.5h3v3M20.5 20.5h-4M17 20.5v-2"/>') }}
+            {{ nav('/verify', 'Fact Checker', '<path d="M9 4h6a2 2 0 012 2v13a1 1 0 01-1.5.9L12 18l-3.5 1.9A1 1 0 017 19V6a2 2 0 012-2z"/><path d="M9.5 10.5l1.7 1.7 3.3-3.4"/>') }}
+        </nav>
 
-        <ul id="navMenu">
-            <li><a href="/">Web Scan</a></li>
-            <li><a href="/verify">Fact Check</a></li>
-            <li><a href="/history">History</a></li>
-            <li><a href="/dashboard">Dashboard</a></li>
-        </ul>
-    </nav>
+        <nav class="nav-group" aria-label="Analysis">
+            <h4>Investigate</h4>
+            {{ nav('/dashboard', 'Threat Overview', '<path d="M4 19h16"/><path d="M5 16l4-6 3.5 4L18 6"/><circle cx="9" cy="10" r=".7" fill="currentColor"/>') }}
+            {{ nav('/analytics', 'Security Analytics', '<path d="M4 20V4"/><path d="M4 20h16"/><rect x="7.5" y="12" width="3" height="5"/><rect x="12.5" y="8" width="3" height="9"/><rect x="17.5" y="14" width="3" height="3"/>') }}
+            {{ nav('/threat-intel', 'Threat Intelligence', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.6"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>') }}
+            {{ nav('/history', 'Scan History', '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3.4 2"/><path d="M3.8 9.3h2.4M3.8 14.7h2.4"/>') }}
+        </nav>
 
-    <div class="main-wrapper">
-        {% block content %}
-        {% endblock %}
-    </div>
+        <nav class="nav-group" aria-label="Console">
+            <h4>Console</h4>
+            {{ nav('/settings', 'Settings', '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="7" cy="17" r="2.2"/>') }}
+        </nav>
 
-    <!-- Loading Modal: shown while a scan/verification is running -->
-    <div id="loadingModal" class="modal-overlay" hidden>
-        <div class="modal-box" role="status" aria-live="polite">
-            <div class="modal-spinner"></div>
-            <h3 id="modalTitle">Scanning…</h3>
-            <p id="modalStep">Starting analysis…</p>
+        <div class="sidebar-foot">
+            <span class="status-pill">
+                <i class="dot {{ 'dot-on' if runtime.model_ready else 'dot-off' }}"></i>
+                Model {{ 'ready' if runtime.model_ready else 'unloaded' }}
+            </span>
+            <span class="status-pill">
+                <i class="dot {{ 'dot-on' if runtime.database else 'dot-off' }}"></i>
+                History {{ 'stored' if runtime.database else 'off' }}
+            </span>
+            <span>v{{ runtime.version }} &middot; no account required &middot; analysis is read-only</span>
         </div>
-    </div>
+    </aside>
 
-    <script src="{{ url_for('static', filename='js/script.js') }}"></script>
-    {% block scripts %}{% endblock %}
+    <label class="scrim" for="navOpen" aria-hidden="true"></label>
+
+    <header class="topbar">
+        <label class="menu-btn" for="navOpen" aria-label="Open navigation">
+            <i></i><i></i><i></i>
+        </label>
+
+        <form class="topbar-search" action="/history" method="get" role="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>
+            </svg>
+            <label class="sr-only" for="topSearch">Search scanned addresses</label>
+            <input id="topSearch" type="search" name="q" placeholder="Search scanned addresses, senders or subjects"
+                   maxlength="200" autocomplete="off">
+            <button type="submit" class="btn-sm btn-ghost">Search</button>
+        </form>
+
+        <div class="topbar-actions">
+            <div class="theme-switch" role="group" aria-label="Colour theme">
+                {{ theme_link('dark', 'Dark') }}
+                {{ theme_link('light', 'Light') }}
+                {{ theme_link('auto', 'Auto') }}
+            </div>
+
+            {% if stats and stats.recent_alerts %}
+            <a class="icon-pill" href="/history?severity=Critical" title="Critical and high severity scans">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 9a6 6 0 1112 0c0 4.5 2 6 2 6H4s2-1.5 2-6z"/><path d="M10 20a2 2 0 004 0"/>
+                </svg>
+                <span class="pill-count">{{ stats.recent_alerts | length }}</span>
+            </a>
+            {% endif %}
+
+            <a class="icon-pill hide-sm" href="/settings">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7-4.1-1.4-7-5.3-7-9.7V6l7-3z"/>
+                </svg>
+                <span>{{ 'Protected' if runtime.model_ready else 'Engine idle' }}</span>
+            </a>
+        </div>
+    </header>
+
+    <main class="content">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+            <div class="flash-stack">
+                {% for category, message in messages %}
+                <div class="{{ 'error-box' if category == 'error' else 'notice' }}" role="status">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                         stroke-linecap="round" aria-hidden="true">
+                        {% if category == 'error' %}
+                        <circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/>
+                        <circle cx="12" cy="16.4" r=".85" fill="currentColor"/>
+                        {% else %}
+                        <circle cx="12" cy="12" r="9"/><path d="M8 12.4l2.6 2.6L16 9.6"/>
+                        {% endif %}
+                    </svg>
+                    <span>{{ message }}</span>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </main>
+
+    <p class="footer-note">
+        Verdicts come from a trained 45-feature URL classifier plus rule analysis of what was actually
+        fetched. No result on this site is invented, and nothing you submit is ever executed.
+    </p>
+</div>
 
 </body>
 </html>

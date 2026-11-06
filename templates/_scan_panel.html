@@ -1,0 +1,24 @@
+{#- Shared scanner form: index page and dashboard both post to /scan. -#}
+<section class="scan-panel">
+    <div class="dash-scan">
+        <div>
+            <span class="eyebrow">Threat scanner</span>
+            <h2>Scan a website address</h2>
+            <p class="card-note">
+                Structure, transport and page content are analysed together. The result page shows
+                every observation that contributed, and nothing is inferred that was not measured.
+            </p>
+
+            <form class="scan-form" action="/scan" method="POST">
+                <label class="sr-only" for="dashUrl">Website address</label>
+                <input id="dashUrl" name="url" type="text" placeholder="example.com"
+                       autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"
+                       maxlength="2048" required
+                       pattern="^(https?://)?([\w-]+\.)+[A-Za-z]{2,}(:\d{2,5})?(/\S*)?$"
+                       title="A domain or full web address, for example example.com">
+                <button type="submit" class="btn-primary">Analyse</button>
+            </form>
+        </div>
+        <div class="radar" aria-hidden="true"><i></i></div>
+    </div>
+</section>

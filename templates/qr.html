@@ -1,0 +1,105 @@
+{% extends 'base.html' %}
+
+{% block title %}QR Code Scanner &middot; AI Phishing Detector{% endblock %}
+
+{% block content %}
+
+<div class="page-head">
+    <span class="eyebrow">Payload inspection</span>
+    <h1>QR Code <span class="gradient-text">Scanner</span></h1>
+    <p>
+        Upload a photograph or screenshot of a QR code and read the address it really contains before
+        your phone is asked to open it. Decoding happens on this server; the payload is returned as
+        text and nothing inside it is visited, rendered or executed.
+    </p>
+</div>
+
+{% if error %}
+<div class="error-box" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><circle cx="12" cy="16.4" r=".85" fill="currentColor"/>
+    </svg>
+    <div>
+        <h2>{{ error }}</h2>
+        <p>No image was decoded and nothing was recorded for this attempt.</p>
+    </div>
+</div>
+{% endif %}
+
+<div class="drop-row">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><path d="M13.5 13.5h3v3M20.5 20.5h-4M17 20.5v-2"/></svg>
+            <h2>Upload the image</h2>
+        </div>
+        <form action="/qr" method="POST" enctype="multipart/form-data">
+            <div class="field">
+                <label for="qr_image">QR code image</label>
+                <input type="file" id="qr_image" name="qr_image"
+                       accept=".png,.jpg,.jpeg,.webp,.bmp" required>
+                <p class="hint">
+                    PNG, JPEG, WebP or BMP up to {{ image_kb }} KB. The file's bytes are checked
+                    against its extension before decoding, and a file that is not actually an image is
+                    refused. Nothing is stored after the request.
+                </p>
+            </div>
+            <div class="btn-row" style="margin-top:16px;">
+                <button type="submit" class="btn btn-primary">Decode and analyse</button>
+            </div>
+        </form>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 20h16"/></svg>
+            <h2>Getting a decodable image</h2>
+        </div>
+        <ul class="list-check">
+            <li>Crop tightly around the code, leaving a plain margin (the quiet zone) on all sides.</li>
+            <li>Straight-on beats angled: perspective skew is the commonest reason a decode fails.</li>
+            <li>Turn off the flash. A glare band across the modules destroys the pattern.</li>
+            <li>A screenshot of a screen usually works; a photo of a photo often does not.</li>
+            <li>Multiple codes in one frame are all decoded and each is reported separately.</li>
+        </ul>
+        <p class="card-note" style="margin-top:12px;">
+            Four render passes are attempted on every image &mdash; enlarged, padded, thresholded and
+            original &mdash; each read by two OpenCV decoders, so a report of "nothing decodable" means
+            the attempts were made, not that one was tried.
+        </p>
+    </section>
+</div>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/></svg>
+        <h2>What a QR payload is checked for</h2>
+    </div>
+    <div class="result-grid">
+        <div>
+            <h3 class="section-title">Payload type</h3>
+            <p class="card-note">A code can ask a device to do more than open a page: a telephone
+                dialler, an SMS pre-filled with payment wording, a Wi-Fi credential, a calendar invite,
+                a vCard, or raw text. The report names the type it found instead of guessing a URL.</p>
+        </div>
+        <div>
+            <h3 class="section-title">Address structure</h3>
+            <p class="card-note">Web destinations run through the same 45-feature classifier and rule
+                set as the website scanner: bare IPs, lookalike and homoglyph domains, brand names used
+                as subdomains, suspicious TLDs, credential wording and excessive subdomain depth.</p>
+        </div>
+        <div>
+            <h3 class="section-title">Shortener resolution</h3>
+            <p class="card-note">Where the payload is a known shortener, its final destination is
+                resolved through the guarded fetcher and shown next to the original address. A code
+                that hides its target behind a redirect is the classic QR phishing construction.</p>
+        </div>
+        <div>
+            <h3 class="section-title">What is not claimed</h3>
+            <p class="card-note">The printed code and the page it eventually serves can differ, and
+                the page can change after scanning. This report states what the file contains, not what
+                a site will look like on your device.</p>
+        </div>
+    </div>
+</section>
+
+{% endblock %}

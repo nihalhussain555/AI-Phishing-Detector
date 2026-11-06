@@ -1,6 +1,39 @@
-import requests
 from bs4 import BeautifulSoup
-import re
+from urllib.parse import urlparse
+
+from utils.ssrf_guard import DEFAULT_TIMEOUT, safe_get
+
+#: Response headers whose absence is a real hardening gap, read passively
+#: from the reply already fetched. No page script is ever executed. Shared
+#: with the website security analysis so the two can never disagree about
+#: what counts as hardened.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "Limits which scripts/resources the page can load (mitigates XSS).",
+    "X-Frame-Options": "Stops the page being framed - anti clickjacking.",
+    "Strict-Transport-Security": "Forces browsers to stay on HTTPS.",
+    "X-Content-Type-Options": "Prevents MIME-type confusion attacks.",
+    "Referrer-Policy": "Controls how much referrer data leaks to other sites.",
+}
+
+
+def security_headers(headers):
+    """Split a response's headers into the hardening set and the gaps."""
+    present = {}
+    for name, why in SECURITY_HEADERS.items():
+        value = headers.get(name)
+        if value:
+            present[name] = {"value": value[:120], "purpose": why}
+    missing = {n: w for n, w in SECURITY_HEADERS.items() if n not in present}
+    return {
+        "present": present,
+        "missing": missing,
+        # Version-bearing headers are reported as present-or-absent only.
+        # Echoing "Server: X/1.2.3" into a stored report would hand a
+        # caller an attack target for the site, and leaks our own logs
+        # to nobody's benefit.
+        "banner_headers_sent": bool(headers.get("Server") or headers.get("X-Powered-By")),
+    }
+
 
 class TrustService:
     """Module 2: Website Trust Analyzer"""
@@ -25,6 +58,36 @@ class TrustService:
             "if you are the owner of this website",
         ]
         
+    #: Kept as a class attribute so existing references still resolve; the
+    #: authoritative copy is the module-level SECURITY_HEADERS above.
+    SECURITY_HEADERS = SECURITY_HEADERS
+
+    def _security_headers(self, headers):
+        return security_headers(headers)
+
+    def _offsite_form_action(self, forms, page_url):
+        """Return the target host if a password form posts elsewhere, else None."""
+        page_host = (urlparse(page_url).hostname or "").lower()
+        page_root = self._registrable(page_host)
+        for form in forms:
+            inputs = form.find_all("input")
+            if not any(inp.get("type") == "password" for inp in inputs):
+                continue
+            action = (form.get("action") or "").strip()
+            if not action or action.startswith(("javascript:", "data:")):
+                continue
+            target = urlparse(action if "//" in action else "//" + action)
+            host = (target.hostname or "").lower()
+            # Empty action posts back to the same page; not suspicious.
+            if host and self._registrable(host) != page_root:
+                return host
+        return None
+
+    @staticmethod
+    def _registrable(host):
+        parts = host.split(".")
+        return ".".join(parts[-2:]) if len(parts) >= 2 else host
+
     def analyze(self, url):
         """Analyzes a website for trust factors."""
         if not url.startswith(('http://', 'https://')):
@@ -37,9 +100,27 @@ class TrustService:
         }
         
         try:
-            response = requests.get(url, headers=self.headers, timeout=10, allow_redirects=True)
-            final_url = response.url  # after any redirects - this is what actually loaded
+            attempt = safe_get(url, timeout=DEFAULT_TIMEOUT, headers=self.headers)
+
+            if attempt["blocked_reason"]:
+                # Refused by the SSRF guard - not a website verdict.
+                result["trust_score"] = 0
+                result["details"]["ssrf_blocked"] = True
+                result["details"]["blocked_reason"] = attempt["blocked_reason"]
+                result["explanation"].append(f"- Not scannable: {attempt['blocked_reason']}")
+                return result
+
+            response = attempt["response"]
+            if response is None:
+                result["trust_score"] = 0
+                result["details"]["fetch_error"] = attempt["error"]
+                result["explanation"].append(f"- Could not load the page: {attempt['error']}")
+                return result
+
+            final_url = attempt["final_url"]  # after any redirects - what actually loaded
             soup = BeautifulSoup(response.content, 'lxml')
+            result["details"]["security_headers"] = self._security_headers(response.headers)
+            result["details"]["redirect_chain"] = attempt["history"]
             
             score = 50 # Base score
 
@@ -112,6 +193,7 @@ class TrustService:
             if external_links > 50:
                 score -= 10
                 result["explanation"].append("- Too many external links")
+            result["details"]["external_links"] = external_links
                 
             # 4. Forms (Login)
             forms = soup.find_all('form')
@@ -123,7 +205,10 @@ class TrustService:
                         login_form_found = True
                         break
                         
+            if login_form_found:
+                result["details"]["has_login_form"] = True
             if login_form_found and not is_https:
+                result["details"]["login_insecure"] = True
                 score -= 30
                 result["explanation"].append("- Login form on insecure page (HIGH RISK)")
                 
@@ -135,12 +220,35 @@ class TrustService:
             # *also* not HTTPS - the combination is what's actually telling.
             text_content = soup.get_text().lower()
             found_keywords = [kw for kw in self.suspicious_keywords if kw in text_content]
+            result["details"]["credential_keywords"] = found_keywords
             if len(found_keywords) >= 3 and not is_https:
                 score -= min(len(found_keywords), 10)
                 result["explanation"].append(
                     f"- Suspicious keywords on a non-HTTPS page: {', '.join(found_keywords)}"
                 )
                 
+            # 6. Credential form posting to a foreign host. A login box whose
+            # action targets a different registrable domain than the page it
+            # sits on is a textbook phishing kit layout.
+            offsite_action = self._offsite_form_action(forms, final_url)
+            if offsite_action:
+                score -= 25
+                result["details"]["offsite_form_action"] = offsite_action
+                result["explanation"].append(
+                    f"- Password form submits to a different domain: {offsite_action}"
+                )
+
+            # 7. Passive response-header review. Reported as hardening
+            # information in the website-analysis view, deliberately NOT
+            # scored: plenty of legitimate minimal sites send none of these,
+            # so charging for their absence would inflate phishing scores.
+            headers_info = result["details"].get("security_headers") or {}
+            missing_headers = headers_info.get("missing") or {}
+            if missing_headers:
+                result["explanation"].append(
+                    "• Security headers not sent: " + ", ".join(sorted(missing_headers))
+                )
+
             # Cap the score between 0 and 100
             result["trust_score"] = max(0, min(100, score))
             result["details"]["final_url"] = final_url

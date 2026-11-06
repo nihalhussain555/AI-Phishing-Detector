@@ -1,0 +1,163 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import badge_severity, badge_scan_type, bar, empty_state %}
+
+{% block title %}Threat Intelligence &middot; AI Phishing Detector{% endblock %}
+
+{% block content %}
+
+<div class="page-head">
+    <span class="eyebrow">Observation, not assertion</span>
+    <h1>Threat <span class="gradient-text">Intelligence</span></h1>
+    <p>
+        This page reports only what this deployment's own scans observed. Nothing here is a claim about
+        a domain's owner, its registration age, or its status on any external blocklist, because those
+        sources are not consulted. Where a feed is unavailable it is named as unavailable instead of
+        being quietly replaced with a guess.
+    </p>
+</div>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.6"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+        <h2>Intelligence sources</h2>
+        <span class="spacer"></span>
+        <span class="card-note">key presence only, never values</span>
+    </div>
+    {% for f in feeds %}
+    <div class="feed-row">
+        <strong>{{ f.name }}</strong>
+        <span class="{{ 'badge badge-ok' if f.ready else 'badge badge-neutral' }}">
+            {{ 'Available' if f.ready else 'Not available' }}
+        </span>
+        <p>{{ f.purpose }}</p>
+    </div>
+    {% endfor %}
+    <p class="card-note" style="margin-top:14px;">
+        Credentials are read from environment variables at process start. A key's value never reaches
+        a page, a log line or an API response, and a scan that could not consult an optional source
+        reports its own result only rather than assuming one.
+    </p>
+</section>
+
+{% if db_error %}
+<div class="error-box" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <path d="M12 4l8.5 15H3.5L12 4z"/><path d="M12 9.5v4.2"/><circle cx="12" cy="16.6" r=".8" fill="currentColor"/>
+    </svg>
+    <div>
+        <h2>No observations to report</h2>
+        <p>{{ db_error }} Threat intelligence here is derived from stored scans, so without storage there is nothing to summarise.</p>
+    </div>
+</div>
+{% elif stats %}
+
+{% set t = stats.totals %}
+<div class="stat-strip">
+    <div><b>{{ t.scans }}</b><span>Scans in 30 days</span></div>
+    <div><b>{{ t.phishing }}</b><span>Phishing / dangerous</span></div>
+    <div><b>{{ t.suspicious }}</b><span>Suspicious</span></div>
+    <div><b>{{ stats.recent_alerts | length }}</b><span>High / critical alerts</span></div>
+    <div><b>{{ stats.top_indicators | length }}</b><span>Indicator types seen</span></div>
+</div>
+
+<div class="split">
+    <section class="card card--alert">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9a6 6 0 1112 0c0 4.5 2 6 2 6H4s2-1.5 2-6z"/><path d="M10 20a2 2 0 004 0"/></svg>
+            <h2>Alert timeline</h2>
+            <span class="spacer"></span>
+            <span class="card-note">newest first</span>
+        </div>
+        {% if stats.recent_alerts %}
+        <div class="timeline">
+            {% for a in stats.recent_alerts %}
+            <div class="timeline-item {{ 'crit' if a.severity == 'Critical' else 'warn' }}">
+                <time>{{ a.created_at[:16] | replace('T', ' ') if a.created_at else '-' }} UTC</time>
+                <h4>
+                    <a href="/history/{{ a.id }}">{{ a.prediction }} &middot; risk {{ a.risk_score }}</a>
+                </h4>
+                <p class="url-cell" title="{{ a.url }}">{{ a.url or 'no address recorded' }}</p>
+                <p>
+                    {{ badge_severity(a.severity) }}
+                    {{ badge_scan_type(a.scan_type) }}
+                </p>
+            </div>
+            {% endfor %}
+        </div>
+        <p class="card-note" style="margin-top:14px;">
+            Every entry is a stored verdict from this scanner. An alert is not a report from a threat
+            feed and does not imply that the target is known to anyone else.
+        </p>
+        {% else %}
+            {{ empty_state('No high or critical verdicts', 'No stored scan in the last 30 days scored at those tiers. This is an observation about your own history, not a clean bill of health for any domain.') }}
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20V4M4 20h16"/><path d="M8 16l4-6 4 3 4-7"/></svg>
+            <h2>What the engine keeps flagging</h2>
+        </div>
+        {% if stats.top_indicators %}
+        {% set ipeak = stats.top_indicators | map(attribute='count') | max %}
+        {% for row in stats.top_indicators %}
+            {{ bar(row.indicator, row.count, ipeak, 'bar-fill--danger') }}
+        {% endfor %}
+        <p class="card-note" style="margin-top:12px;">
+            Ranked from the reasoning lines recorded inside each stored report. The count is how many
+            of the most recent 800 scans mentioned that indicator, not a global threat statistic.
+        </p>
+        {% else %}
+        <p class="card-note">No reasoning lines are stored yet, so there is nothing to rank.</p>
+        {% endif %}
+    </section>
+</div>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17M12 3c2.6 3.2 2.6 15.8 0 18M12 3c-2.6 3.2-2.6 15.8 0 18"/></svg>
+        <h2>Hosts in your own history</h2>
+    </div>
+    {% if stats.most_targeted_domains %}
+    <div class="rank-list">
+        {% for d in stats.most_targeted_domains %}
+        <div class="rank-item">
+            <span class="n">{{ loop.index }}</span>
+            <span class="url-cell" title="{{ d.domain }}">{{ d.domain }}</span>
+            <span class="bar-value">{{ d.scans }} scan(s) &middot; {{ d.threat_rate }}% flagged</span>
+        </div>
+        {% endfor %}
+    </div>
+    <p class="card-note" style="margin-top:12px;">
+        "Flagged" means this scanner's own verdicts of phishing, dangerous or suspicious on those
+        addresses. It says nothing about the organisation behind the host, and is not a reputation score.
+    </p>
+    {% else %}
+    <p class="card-note">No stored scan in this window has a host to group by.</p>
+    {% endif %}
+</section>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.3" r=".8" fill="currentColor"/></svg>
+        <h2>What this build does not know</h2>
+    </div>
+    <ul class="list-plain">
+        <li>Domain registration age. Without a <code>whois</code> lookup the report never states how old
+            a domain is, even when a very new domain would strengthen the finding.</li>
+        <li>Reputation lookups. No Safe Browsing or VirusTotal verdict is quoted, so a "no indicators"
+            result means this engine found none - not that any external service cleared the site.</li>
+        <li>Certificate transparency, ASN ownership, hosting provider history and breach records are not
+            consulted.</li>
+        <li>Breached-credential correlation is out of scope; a verdict here reflects the address, its
+            transport and the page that answered.</li>
+    </ul>
+    <p class="card-note" style="margin-top:12px;">
+        If a source above becomes available it adds findings to a report; it cannot change a verdict
+        computed by the classifier and the rules, and the report always says which layers contributed.
+    </p>
+</section>
+
+{% endif %}
+
+{% endblock %}

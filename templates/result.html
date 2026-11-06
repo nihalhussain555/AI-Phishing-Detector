@@ -1,89 +1,288 @@
 {% extends 'base.html' %}
+{% from '_macros.html' import badge_prediction, badge_severity, ring, findings, metric, narrative %}
+
+{% block title %}Scan Report &middot; AI Phishing Detector{% endblock %}
 
 {% block content %}
 
-<div class="container">
-    {% if error %}
-    <div class="error-box">
+{% if error %}
+<div class="page-head">
+    <span class="eyebrow">Scan rejected</span>
+    <h1>Nothing was <span class="gradient-text">analysed</span></h1>
+    <p>The scanner refused this input before making any request. No destination was contacted,
+       so there is no verdict to show.</p>
+</div>
+
+<div class="error-box" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><circle cx="12" cy="16.4" r=".85" fill="currentColor"/>
+    </svg>
+    <div>
         <h2>{{ error }}</h2>
+        {% if raw_input %}<p class="mono" style="margin-top:6px;">Input kept for you to correct: {{ raw_input[:200] }}</p>{% endif %}
     </div>
-    {% else %}
-    <div class="result-card fade-in">
-        <div class="result-header">
-            <h1>Scan Report</h1>
-            <p>{{ url }}</p>
-            {% if prediction == "Phishing" or prediction == "Dangerous" %}
-                <div class="status-badge danger">⚠️ High Risk / Phishing</div>
-            {% elif prediction == "Suspicious" %}
-                <div class="status-badge suspicious">⚠️ Suspicious</div>
-            {% elif prediction == "Unreachable" %}
-                <div class="status-badge suspicious">🔌 Website Unreachable</div>
-            {% elif prediction == "Not Found" %}
-                <div class="status-badge suspicious">❓ Page Not Found (404)</div>
-            {% elif prediction == "No Real Website" %}
-                <div class="status-badge suspicious">🏚️ No Real Website (Parked Domain)</div>
-            {% else %}
-                <div class="status-badge safe">✅ Safe Website</div>
-            {% endif %}
-            
-            <div style="margin-top:20px;">
-                <strong>Overall Risk Score: {{ risk_score }}%</strong>
+</div>
+
+{% include '_scan_panel.html' %}
+
+{% else %}
+
+{% set ex = report.explanation %}
+{% set conn = report.details.connectivity or {} %}
+{% set trust = report.details.trust_analysis %}
+{% set ml = report.details.ml_prediction %}
+
+<div class="crumbs">
+    <a href="/">Scanner</a><span>/</span><span>Report</span>
+    <span>/</span><span>{{ scan_id[:8] if scan_id else 'not recorded in history' }}</span>
+    {% if stored %}<span>/</span><span>as recorded at scan time</span>{% endif %}
+</div>
+
+<div class="page-head">
+    <span class="eyebrow">Website threat report</span>
+    <h1>Scan <span class="gradient-text">Report</span></h1>
+    <p>{{ ex.headline if ex else 'Verdict from the risk engine, its rule analysis and the URL classifier.' }}</p>
+</div>
+
+<section class="card fade-in">
+    <div class="verdict-head">
+        {{ ring(risk_score, severity, 'risk score') }}
+        <div class="verdict-text">
+            <div class="btn-row">
+                {{ badge_prediction(prediction) }}
+                {{ badge_severity(severity) }}
+                <span class="badge badge-info">URL scan</span>
+            </div>
+            <p class="subject" title="{{ url }}">{{ url }}</p>
+            {% if ex %}<p class="headline">{{ ex.headline }}</p>{% endif %}
+            <div class="score-line">
+                <span>Risk <strong class="mono">{{ risk_score ~ '%' if risk_score is not none else 'not scored' }}</strong></span>
                 <div class="progress">
-                    <div class="progress-bar {% if risk_score >= 70 %}danger-bar{% elif risk_score >= 40 %}suspicious-bar{% else %}safe-bar{% endif %}" 
-                         style="width: {{ risk_score }}%;"></div>
+                    <div class="progress-bar {{ 'danger-bar' if risk_score >= 70 else 'suspicious-bar' if risk_score >= 40 else 'safe-bar' }}"
+                         style="width: {{ risk_score or 0 }}%;"></div>
                 </div>
+                <span>Confidence <strong class="mono">{{ confidence ~ '%' if confidence is not none else 'not recorded' }}</strong></span>
+            </div>
+            <p class="card-note">
+                {{ ex.summary if ex and ex.summary else 'This verdict was computed from the address, the transport and the page that answered - never assumed.' }}
+            </p>
+        </div>
+    </div>
+
+    <div class="btn-row" style="margin-top: 18px;">
+        {% if scan_id %}
+        <a class="btn btn-ghost btn-sm" href="/history/{{ scan_id }}/report.pdf">Download PDF report</a>
+        {% endif %}
+        <a class="btn btn-ghost btn-sm" href="/history">Scan history</a>
+        <a class="btn btn-primary btn-sm" href="/">Scan another URL</a>
+    </div>
+</section>
+
+{{ narrative(ex.narrative if ex else none) }}
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/><path d="M9.5 12l1.8 1.8 3.4-3.6"/></svg>
+            <h2>Risk indicators observed</h2>
+            <span class="spacer"></span>
+            <span class="card-note">from {{ ((ex.findings or []) if ex else (report.reasoning or [])) | length }} observations</span>
+        </div>
+        {% if ex %}
+            {{ findings(ex.findings, 'No risk, assurance or structural indicator was observed for this address.') }}
+        {% else %}
+            <div class="findings">
+                {% for line in report.reasoning %}
+                <div class="finding finding-info">
+                    <span class="badge badge-info">reasoning</span>
+                    <div><strong>{{ line }}</strong></div>
+                </div>
+                {% endfor %}
+            </div>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20V4M4 20h16"/><path d="M8 16l4-6 4 3 4-7"/></svg>
+            <h2>What the classifier weighed</h2>
+        </div>
+        {% if ex and ex.model_drivers %}
+        <p class="card-note">Signed attributions from the 45-feature XGBoost model, scaled against
+            the largest effect in this one prediction. They are relative, not percentages of the score.</p>
+        {% set peak = ex.model_drivers | map(attribute='strength') | max %}
+        {% for d in ex.model_drivers %}
+        <div class="driver">
+            <span title="{{ d.feature }}">{{ d.label }}</span>
+            <span class="bar-track">
+                <span class="bar-fill {{ 'bar-fill--danger' if d.direction == 'toward phishing' else 'bar-fill--safe' }}"
+                      style="width: {{ (d.strength / peak * 100) | round | int if peak else 0 }}%;"></span>
+            </span>
+            <span class="dir {{ 'dir-risk' if d.direction == 'toward phishing' else 'dir-safe' }}">{{ d.strength }}/100</span>
+        </div>
+        {% endfor %}
+        {% else %}
+        <p class="card-note">No model attribution is stored for this scan. Either the classifier did not
+            run (nothing was reached, or the destination was refused) or the record predates this build.</p>
+        {% endif %}
+
+        {% if ex and ex.coverage %}
+        <h3 class="section-title">Analysed</h3>
+        <ul class="list-check">
+            {% for c in ex.coverage %}<li>{{ c }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </section>
+</div>
+
+<div class="result-grid">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 9h16M4 15h16"/><circle cx="7" cy="9" r="1.6"/><circle cx="17" cy="15" r="1.6"/></svg>
+            <h2>Transport &amp; connectivity</h2>
+        </div>
+        <dl>
+            {{ metric('Reached', 'Yes' if conn.reachable else ('Refused by policy' if conn.ssrf_blocked else 'No'), '') }}
+            {{ metric('HTTP status', conn.http_status, '') }}
+            {{ metric('HTTPS used', 'Yes' if conn.https_enabled else 'No', '') }}
+            {{ metric('SSL certificate valid', 'Yes' if conn.ssl_valid else 'No', '') }}
+            {{ metric('Certificate issuer', conn.ssl_issuer, '') }}
+            {{ metric('Certificate expires', conn.ssl_expires, '') }}
+            {{ metric('Redirect hops', conn.redirect_count, '') }}
+            {{ metric('Response time', conn.response_time, ' ms') }}
+            {{ metric('Final URL', conn.final_url, '') }}
+            {% if conn.error_message %}{{ metric('Error', conn.error_message, '') }}{% endif %}
+            {% if conn.blocked_reason %}{{ metric('Blocked', conn.blocked_reason, '') }}{% endif %}
+        </dl>
+        {% if conn.redirect_chain %}
+        <div class="disclosure">
+            <summary>Redirect chain ({{ conn.redirect_chain | length }} hop(s))</summary>
+            <div class="disclosure-body">
+                <ol class="list-plain">
+                    {% for hop in conn.redirect_chain %}
+                    <li class="mono">{{ hop.url if hop is mapping and hop.url else hop }}</li>
+                    {% endfor %}
+                </ol>
             </div>
         </div>
+        {% endif %}
+    </section>
 
-        {% if report %}
-        <div class="details-grid">
-            <div class="detail-box">
-                <h3>🔍 Risk Engine Reasoning</h3>
-                <ul>
-                    {% for reason in report.reasoning %}
-                        <li>{{ reason }}</li>
-                    {% endfor %}
-                </ul>
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M8 12.4l2.6 2.6L16 9.6"/></svg>
+            <h2>Page trust analysis</h2>
+        </div>
+        {% if trust %}
+        <div class="hero-row">
+            {{ ring(100 - trust.trust_score, '', 'trust gap', true) }}
+            <div>
+                <p class="card-note">Trust score <strong class="mono">{{ trust.trust_score }}/100</strong>
+                    (higher is safer). Inverted into the 40% trust factor of the final risk score.</p>
             </div>
-            
-            <div class="detail-box">
-                <h3>🌐 Connectivity</h3>
-                <p>Reachable: {% if report.details.connectivity.reachable %}✅{% else %}❌{% endif %}</p>
-                <p>HTTPS: {% if report.details.connectivity.https_enabled %}✅{% else %}❌{% endif %}</p>
-                <p>SSL Valid: {% if report.details.connectivity.ssl_valid %}✅{% else %}❌{% endif %}</p>
-                <p>Response Time: {{ report.details.connectivity.response_time }} ms</p>
-            </div>
-
-            <div class="detail-box">
-                <h3>🛡️ Trust Analyzer</h3>
-                {% if report.details.trust_analysis %}
-                <p>Trust Score: <strong>{{ report.details.trust_analysis.trust_score }}/100</strong></p>
-                <ul>
-                    {% for exp in report.details.trust_analysis.explanation %}
-                        <li style="color:{% if '+' in exp %}#4ade80{% else %}#f87171{% endif %}">{{ exp }}</li>
+        </div>
+        <ul class="list-plain">
+            {% for exp in trust.explanation %}
+            <li class="{{ 'dir-risk' if exp.startswith('-') else ('dir-safe' if exp.startswith('+') else '') }}">{{ exp }}</li>
+            {% endfor %}
+        </ul>
+        {% if trust.details %}
+        <dl>
+            {{ metric('HTTP status', trust.details.http_status, '') }}
+            {{ metric('Page title', trust.details.title, '') }}
+            {{ metric('External links', trust.details.external_links, '') }}
+            {{ metric('Login form present', 'Yes' if trust.details.has_login_form else 'No', '') }}
+            {{ metric('Credential words', trust.details.credential_keywords | join(', ') if trust.details.credential_keywords else none, '') }}
+            {% if trust.details.offsite_form_action %}
+            {{ metric('Password form posts to', trust.details.offsite_form_action, '') }}
+            {% endif %}
+        </dl>
+        {% if trust.details.security_headers %}
+        <div class="disclosure">
+            <summary>Security headers sent by the server</summary>
+            <div class="disclosure-body">
+                {% if trust.details.security_headers.present %}
+                <dl>
+                    {% for name, info in trust.details.security_headers.present.items() %}
+                    <div class="metric-row"><dt class="mono">{{ name }}</dt><dd>{{ info.purpose }}</dd></div>
                     {% endfor %}
-                </ul>
+                </dl>
                 {% else %}
-                <p>Not analyzed - the site couldn't be reached.</p>
+                <p class="card-note">None of the reviewed hardening headers were sent.</p>
                 {% endif %}
-            </div>
-            
-            <div class="detail-box">
-                <h3>🤖 ML Prediction</h3>
-                {% if report.details.ml_prediction %}
-                <p>Phishing Risk Score: {{ report.details.ml_prediction.risk_score | round(1) }}%</p>
-                {% else %}
-                <p>Not run - there's no live page content to analyze.</p>
+                {% if trust.details.security_headers.missing %}
+                <p class="card-note">Not sent: {{ trust.details.security_headers.missing.keys() | join(', ') }}.
+                    Reported as hardening information only; their absence is not scored.</p>
                 {% endif %}
             </div>
         </div>
         {% endif %}
+        {% endif %}
+        {% else %}
+        <p class="card-note">Not analysed &mdash; no page was fetched, so nothing about this site's content
+            was verified. The verdict rests on transport and address structure only.</p>
+        {% endif %}
+    </section>
 
-        <div style="text-align: center;">
-            <a href="/" class="btn-link">Scan Another URL </a>
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 14l2.5-3 2.5 2 3-5"/></svg>
+            <h2>URL classifier</h2>
         </div>
-    </div>
-    {% endif %}
+        {% if ml %}
+        <dl>
+            {{ metric('Phishing probability', ml.risk_score | round(1) ~ '%', '') }}
+        </dl>
+        <p class="card-note">The classifier reads the address itself: 45 lexical features covering structure,
+            host, brand similarity and TLD. It never sees page content, so it is combined with the
+            transport and trust factors rather than used alone.</p>
+        {% if ml.error %}<p class="notice">Model reported: {{ ml.error }}</p>{% endif %}
+        {% else %}
+        <p class="card-note">Not run &mdash; there was nothing to score, or the destination was refused before
+            the model was consulted.</p>
+        {% endif %}
+
+        <h3 class="section-title">Score arithmetic</h3>
+        <ul class="steps">
+            {% for line in report.reasoning %}
+            <li><span>{{ line }}</span></li>
+            {% else %}
+            <li><span>No reasoning lines were recorded for this scan.</span></li>
+            {% endfor %}
+        </ul>
+    </section>
 </div>
+
+{% if ex and (ex.caveats or ex.recommended_actions) %}
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.3" r=".8" fill="currentColor"/></svg>
+            <h2>Limits of this scan</h2>
+        </div>
+        {% if ex.caveats %}
+        <ul class="list-plain">{% for c in ex.caveats %}<li>{{ c }}</li>{% endfor %}</ul>
+        {% else %}
+        <p class="card-note">No caveats: every layer the engine uses contributed to this verdict.</p>
+        {% endif %}
+        <p class="card-note">Explanation source: {{ ex.explanation_source }}.</p>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 12l4 4 10-10"/></svg>
+            <h2>What to do next</h2>
+        </div>
+        {% if ex.recommended_actions %}
+        <ul class="list-check">{% for a in ex.recommended_actions %}<li>{{ a }}</li>{% endfor %}</ul>
+        {% else %}
+        <p class="card-note">Nothing was recommended beyond the usual care: no indicator reached the
+            threshold that warrants an action.</p>
+        {% endif %}
+    </section>
+</div>
+{% endif %}
+
+{% endif %}
 
 {% endblock %}

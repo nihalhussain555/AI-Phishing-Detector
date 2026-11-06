@@ -1,33 +1,88 @@
 {% extends 'base.html' %}
 
+{% block title %}Fact Checker &middot; AI Phishing Detector{% endblock %}
+
 {% block content %}
 
-<div class="container">
-    <div class="glass-card fade-in">
-        <h1>Fact <span class="gradient-text">Verification</span></h1>
-        
-        <p class="subtitle">
-            Enter a news claim or article excerpt. Our AI will search trusted news sources and verify its authenticity using semantic similarity.
-        </p>
+<div class="page-head">
+    <span class="eyebrow">Claim verification</span>
+    <h1>News Claim <span class="gradient-text">Checker</span></h1>
+    <p>
+        Enter a claim or an article excerpt. Relevant passages are retrieved from the trusted-news
+        domains this deployment is configured for, and the closest matching source is shown beside the
+        verdict so you can read the evidence rather than take the label.
+    </p>
+</div>
 
-        {% if error %}
-        <div class="error-box" style="margin-bottom: 20px;">
-            {{ error }}
-        </div>
-        {% endif %}
-
-        <form action="/verify" method="POST">
-            <div style="display:flex; flex-direction:column; gap:15px; max-width:600px; margin: 0 auto;">
-                <textarea 
-                    name="claim" 
-                    placeholder="Enter the claim you want to verify..."
-                    rows="4"
-                    style="width:100%; padding:15px; border-radius:8px; background:#1e293b; color:white; border:1px solid #475569; font-size:1rem; resize:vertical;"
-                    required></textarea>
-                <button type="submit">Verify Claim</button>
-            </div>
-        </form>
+{% if error %}
+<div class="error-box" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><circle cx="12" cy="16.4" r=".85" fill="currentColor"/>
+    </svg>
+    <div>
+        <h2>{{ error }}</h2>
+        <p>Nothing was recorded for this attempt.</p>
     </div>
+</div>
+{% endif %}
+
+<section class="scan-panel">
+    <div class="dash-scan">
+        <div>
+            <span class="eyebrow">Verification</span>
+            <h2>Check a claim</h2>
+            <p class="card-note">
+                One sentence, or a short passage copied from a post or headline, works best.
+            </p>
+            <form action="/verify" method="POST">
+                <div class="field">
+                    <label class="sr-only" for="claim">Claim to verify</label>
+                    <textarea id="claim" name="claim" rows="4" maxlength="2000" required
+                              placeholder="Enter the claim you want to verify..."></textarea>
+                </div>
+                <div class="btn-row" style="margin-top:16px;">
+                    <button type="submit" class="btn btn-primary">Verify claim</button>
+                </div>
+            </form>
+        </div>
+        <div class="radar" aria-hidden="true"><i></i></div>
+    </div>
+</section>
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 4h6a2 2 0 012 2v13a1 1 0 01-1.5.9L12 18l-3.5 1.9A1 1 0 017 19V6a2 2 0 012-2z"/></svg>
+            <h2>How a verdict is reached</h2>
+        </div>
+        <ul class="steps">
+            <li><span><strong>Retrieval</strong> &mdash; candidate articles are fetched from the trusted
+                news and fact-checking domains configured for this build, and their text is extracted.</span></li>
+            <li><span><strong>Similarity</strong> &mdash; each passage is compared to the claim with
+                sentence embeddings; the closest matching source is kept.</span></li>
+            <li><span><strong>Judgement</strong> &mdash; a language model reads the retrieved evidence and
+                the claim, and returns a label with a confidence figure.</span></li>
+            <li><span><strong>Display</strong> &mdash; the label, the source it came from and the supporting
+                text are shown together, and the result page states which layer produced which part.</span></li>
+        </ul>
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.3" r=".8" fill="currentColor"/></svg>
+            <h2>Read this before relying on it</h2>
+        </div>
+        <ul class="list-plain">
+            <li>Unlike the phishing scanners, whose classification comes from deterministic analysis and
+                a trained URL model, this checker's label is produced by a language model working over the
+                passages it retrieved. Treat it as a reading aid, not an authority.</li>
+            <li>If no <code>GROQ_API_KEY</code> is configured, or the retrieval finds nothing close, the
+                result is returned as <em>Insufficient Evidence</em> rather than a guess.</li>
+            <li>Absence of a matching article is not proof a claim is false, and a matching headline is
+                not proof it is true. Open the source shown and read it.</li>
+            <li>Verifications are not stored in scan history; this page is about the threat scanners.</li>
+        </ul>
+    </section>
 </div>
 
 {% endblock %}

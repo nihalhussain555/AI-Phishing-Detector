@@ -1,56 +1,293 @@
 {% extends 'base.html' %}
+{% from '_macros.html' import badge_prediction, badge_severity, badge_scan_type, ring, bar, empty_state %}
+
+{% block title %}Threat Overview &middot; AI Phishing Detector{% endblock %}
 
 {% block content %}
 
-<div class="container">
-
-    <h1>Dashboard</h1>
-    <p class="subtitle">A live overview of every website you've scanned.</p>
-
-    {% if db_error %}
-    <div class="error-box" style="max-width:600px;margin:20px auto 0;">
-        {{ db_error }}
+<div class="page-head">
+    <span class="eyebrow">Security operations</span>
+    <h1>Threat <span class="gradient-text">Overview</span></h1>
+    <p>
+        Every figure below is aggregated from scans stored in your history. Nothing is simulated,
+        and an empty period is shown as empty rather than filled in.
+    </p>
+    <div class="spacer"></div>
+    <div class="tabs" role="group" aria-label="Analysis window">
+        {% for w in windows %}
+        <a class="{{ 'is-on' if w == window_days }}" href="/dashboard/{{ w }}">Last {{ w }} days</a>
+        {% endfor %}
     </div>
-    {% endif %}
-
-    {% if total_scans and total_scans > 0 %}
-    <div class="stats-grid fade-in">
-
-        <div class="stat-card total">
-            <div class="stat-icon">📊</div>
-            <h2>{{ total_scans }}</h2>
-            <p>Total Scans</p>
-        </div>
-
-        <div class="stat-card safe">
-            <div class="stat-icon">✅</div>
-            <h2>{{ safe_count }}</h2>
-            <p>Safe Websites</p>
-        </div>
-
-        <div class="stat-card suspicious">
-            <div class="stat-icon">⚠️</div>
-            <h2>{{ suspicious_count }}</h2>
-            <p>Suspicious Websites</p>
-        </div>
-
-        <div class="stat-card danger">
-            <div class="stat-icon">🚨</div>
-            <h2>{{ phishing_count }}</h2>
-            <p>Phishing / Dangerous</p>
-        </div>
-
-    </div>
-    {% elif not db_error %}
-    <div class="empty-state">
-        <p>No scans yet. Run your first scan from the <a href="/" class="btn-link" style="margin-top:15px;">Web Scan</a> page.</p>
-    </div>
-    {% endif %}
-
 </div>
 
-{% endblock %}
+{% if db_error %}
+<div class="error-box" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <path d="M12 4l8.5 15H3.5L12 4z"/><path d="M12 9.5v4.2"/><circle cx="12" cy="16.6" r=".8" fill="currentColor"/>
+    </svg>
+    <div>
+        <h2>History storage is unavailable</h2>
+        <p>{{ db_error }} The scanner still works; only the aggregates on this page need a database.</p>
+    </div>
+</div>
+{% endif %}
 
-{% block scripts %}
-<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% include '_scan_panel.html' %}
+
+{% if stats %}
+{% set t = stats.totals %}
+{% set sev = stats.severity_distribution %}
+
+<section class="grid grid-kpi stagger">
+    <article class="card kpi">
+        <div class="kpi-top">
+            <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 3.2 2.6 15.8 0 18M12 3c-2.6 3.2-2.6 15.8 0 18"/></svg></span>
+            <span class="kpi-label">URLs scanned</span>
+        </div>
+        <span class="kpi-value">{{ stats.scan_types.url }}</span>
+        <span class="kpi-foot">{{ t.scans }} total scans across all analyzers</span>
+    </article>
+
+    <article class="card kpi kpi--danger">
+        <div class="kpi-top">
+            <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7"><path d="M12 4l8.5 15H3.5L12 4z"/><path d="M12 9.5v4"/><circle cx="12" cy="16.5" r=".8" fill="currentColor"/></svg></span>
+            <span class="kpi-label">Phishing detected</span>
+        </div>
+        <span class="kpi-value">{{ t.phishing }}</span>
+        <span class="kpi-foot">{{ t.phishing_rate }}% of stored scans verdicted as phishing or dangerous</span>
+    </article>
+
+    <article class="card kpi kpi--warn">
+        <div class="kpi-top">
+            <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.3" r=".8" fill="currentColor"/></svg></span>
+            <span class="kpi-label">Suspicious</span>
+        </div>
+        <span class="kpi-value">{{ t.suspicious }}</span>
+        <span class="kpi-foot">Needs your judgement &mdash; not cleared, not confirmed</span>
+    </article>
+
+    <article class="card kpi kpi--safe">
+        <div class="kpi-top">
+            <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M8 12.4l2.6 2.6L16 9.6"/></svg></span>
+            <span class="kpi-label">Safe websites</span>
+        </div>
+        <span class="kpi-value">{{ t.safe }}</span>
+        <span class="kpi-foot">{{ t.inconclusive }} scans inconclusive (unreachable, parked or refused)</span>
+    </article>
+
+    {% set level = 'Critical' if sev.Critical else 'High' if sev.High else 'Medium' if sev.Medium else 'Low' if sev.Low else 'Idle' %}
+    <article class="card kpi {{ 'kpi--danger' if level in ['Critical', 'High'] else 'kpi--warn' if level == 'Medium' else 'kpi--safe' if level == 'Low' else 'kpi--cyan' }}">
+        <div class="kpi-top">
+            <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/><path d="M12 8.5v4"/></svg></span>
+            <span class="kpi-label">Threat level</span>
+        </div>
+        <span class="threat-word {{ level | lower }}">{{ level }}</span>
+        <span class="kpi-foot">Highest severity recorded in any stored scan</span>
+    </article>
+</section>
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20V4M4 20h16"/><rect x="8" y="12" width="3" height="5"/><rect x="13" y="7" width="3" height="10"/></svg>
+            <h2>Scan activity, last {{ window_days }} days</h2>
+            <span class="spacer"></span>
+            <span class="card-note">blue = scans &middot; red overlay = threats</span>
+        </div>
+
+        {% set days = stats.daily_activity %}
+        {% set peak = days | map(attribute='scans') | max if days else 0 %}
+        {% if days and peak %}
+        <div class="columns">
+            {% for d in days %}
+            {% set h = (d.scans / peak * 100) | round | int %}
+            {% set threat_share = (d.threats / d.scans * 100) | round | int if d.scans else 0 %}
+            <span class="column" style="--h: {{ h }}; --t: {{ threat_share }}"
+                  data-tip="{{ d.date }} &middot; {{ d.scans }} scan(s), {{ d.threats }} threat(s)"
+                  tabindex="0"><i></i></span>
+            {% endfor %}
+        </div>
+        <div class="axis">
+            <span>{{ days[0].date }}</span>
+            <span>{{ days[-1].date }}</span>
+        </div>
+        {% else %}
+        {{ empty_state('No scans in this window', 'Days with no activity are shown as flat stubs rather than hidden, so a quiet period looks quiet instead of broken.') }}
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 3v9l6.4 6.4"/></svg>
+            <h2>Severity mix</h2>
+        </div>
+        {% set low = (sev.Low / t.scans * 100) | round(1) if t.scans else 0 %}
+        {% set med = (sev.Medium / t.scans * 100) | round(1) if t.scans else 0 %}
+        {% set high = (sev.High / t.scans * 100) | round(1) if t.scans else 0 %}
+        {% set crit = (sev.Critical / t.scans * 100) | round(1) if t.scans else 0 %}
+        <div class="hero-row">
+            <div class="donut" style="--a: {{ low }}; --b: {{ med }}; --c: {{ high }}; --d: {{ crit }}"
+                 role="img" aria-label="Severity distribution across {{ t.scans }} scans">
+                <div class="donut-center">
+                    <strong>{{ t.detection_rate }}%</strong>
+                    <span>flagged</span>
+                </div>
+            </div>
+            <ul class="legend">
+                <li><i class="sw-green"></i> Low <span>{{ sev.Low }}</span></li>
+                <li><i class="sw-amber"></i> Medium <span>{{ sev.Medium }}</span></li>
+                <li><i class="sw-orange"></i> High <span>{{ sev.High }}</span></li>
+                <li><i class="sw-red"></i> Critical <span>{{ sev.Critical }}</span></li>
+                <li><i class="sw-grey"></i> Unknown <span>{{ t.scans - sev.Low - sev.Medium - sev.High - sev.Critical }}</span></li>
+            </ul>
+        </div>
+    </section>
+</div>
+
+{% if recent_scans %}
+<section>
+    <h2 class="section-title">Latest detection results</h2>
+    <div class="grid grid-3 stagger">
+        {% for s in recent_scans %}
+        <article class="card">
+            <div class="verdict-head">
+                {{ ring(s.risk_score, s.severity, 'score', true) }}
+                <div class="verdict-text">
+                    <div class="btn-row">
+                        {{ badge_prediction(s.prediction) }}
+                        {{ badge_severity(s.severity) }}
+                        {{ badge_scan_type(s.scan_type) }}
+                    </div>
+                    <p class="url-cell" title="{{ s.url or s.subject or 'no address recorded' }}">{{ s.url or s.subject or 'no address recorded' }}</p>
+                    <time class="card-note">{{ s.created_at.strftime('%d %b %Y, %H:%M') if s.created_at else '-' }}</time>
+                    <a class="btn btn-ghost btn-sm" href="/history/{{ s._id }}">Open report</a>
+                </div>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+</section>
+{% endif %}
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            <h2>Recent threat activity</h2>
+            <span class="spacer"></span>
+            <a class="btn btn-ghost btn-sm" href="/history">All history</a>
+        </div>
+        {% if stats.recent_alerts %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr><th>Target</th><th>Verdict</th><th>Severity</th><th class="num">Score</th><th>Seen</th><th></th></tr>
+                </thead>
+                <tbody>
+                    {% for a in stats.recent_alerts %}
+                    <tr>
+                        <td class="url-cell" title="{{ a.url }}">{{ a.url or (a.scan_type ~ ' scan') }}</td>
+                        <td>{{ badge_prediction(a.prediction) }}</td>
+                        <td>{{ badge_severity(a.severity) }}</td>
+                        <td class="num">{{ a.risk_score }}</td>
+                        <td class="card-note">{{ a.created_at[:16] | replace('T', ' ') if a.created_at else '-' }}</td>
+                        <td><a class="btn btn-ghost btn-sm" href="/history/{{ a.id }}">View</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        {{ empty_state('No high or critical alerts', 'Nothing stored in this window scored High or Critical. That is a real result, not a missing one.') }}
+        {% endif %}
+    </section>
+
+    <section class="card card--alert">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9a6 6 0 1112 0c0 4.5 2 6 2 6H4s2-1.5 2-6z"/><path d="M10 20a2 2 0 004 0"/></svg>
+            <h2>Threat alerts</h2>
+        </div>
+        {% if stats.recent_alerts %}
+        <div class="grid" style="gap: 12px">
+            {% for a in stats.recent_alerts[:4] %}
+            <article class="alert-card">
+                <div class="btn-row">
+                    {{ badge_severity(a.severity) }}
+                    {{ badge_scan_type(a.scan_type) }}
+                    <span class="spacer"></span>
+                    <time>{{ a.created_at[:16] | replace('T', ' ') if a.created_at else '-' }}</time>
+                </div>
+                <h3>{{ a.prediction }} &middot; score {{ a.risk_score }}</h3>
+                <p class="url-cell" title="{{ a.url }}">{{ a.url or 'no address recorded' }}</p>
+                <a class="btn btn-ghost btn-sm" href="/history/{{ a.id }}">Open</a>
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="card-note">No alerts to raise: no stored scan in this window scored High or Critical.</p>
+        {% endif %}
+    </section>
+</div>
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.7C7.9 19.3 5 15.4 5 11V6l7-3z"/></svg>
+            <h2>Indicators that actually fired</h2>
+            <span class="spacer"></span>
+            <span class="card-note">from recorded reasoning</span>
+        </div>
+        {% if stats.top_indicators %}
+        {% set peak = stats.top_indicators | map(attribute='count') | max %}
+        {% for row in stats.top_indicators %}
+            {{ bar(row.indicator, row.count, peak, 'bar-fill--danger') }}
+        {% endfor %}
+        {% else %}
+        <p class="card-note">No indicator counts yet &mdash; this ranks the reasoning lines stored with each scan.</p>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+            <h2>Most scanned domains</h2>
+        </div>
+        {% if stats.most_targeted_domains %}
+        <div class="rank-list">
+            {% for d in stats.most_targeted_domains %}
+            <div class="rank-item">
+                <span class="n">{{ loop.index }}</span>
+                <span class="url-cell" title="{{ d.domain }}">{{ d.domain }}</span>
+                <span class="bar-value">{{ d.scans }} &middot; {{ d.threat_rate }}% flagged</span>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="card-note">Nothing stored yet.</p>
+        {% endif %}
+    </section>
+</div>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>
+        <h2>Coverage by analyzer</h2>
+        <span class="spacer"></span>
+        <span class="card-note">generated {{ stats.generated_at[:16] | replace('T', ' ') }} UTC</span>
+    </div>
+    {% set type_peak = stats.scan_types.values() | max %}
+    <div class="grid grid-2">
+        {% for name, count in stats.scan_types.items() %}
+            {{ bar(name | upper, count, type_peak, 'bar-fill--safe' if count == 0 else '') }}
+        {% endfor %}
+    </div>
+</section>
+
+{% endif %}
+
 {% endblock %}

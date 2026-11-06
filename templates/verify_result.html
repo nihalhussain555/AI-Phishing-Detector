@@ -1,78 +1,156 @@
 {% extends 'base.html' %}
+{% from '_macros.html' import metric %}
+
+{% block title %}Verification Report &middot; AI Phishing Detector{% endblock %}
 
 {% block content %}
 
-<div class="container">
-    <div class="result-card fade-in">
-        <div class="result-header">
-            <h1>Verification Report</h1>
-            <p style="font-style: italic; color: #94a3b8; margin: 20px 0;">"{{ claim }}"</p>
-            
-            {% set pred = report.prediction %}
-            {% if pred == "True" or pred == "Mostly True" %}
-                <div class="status-badge safe">✅ {{ pred }}</div>
-            {% elif pred == "Partially True" or pred == "Misleading" %}
-                <div class="status-badge suspicious">⚠️ {{ pred }}</div>
-            {% elif pred == "False" %}
-                <div class="status-badge danger">❌ {{ pred }}</div>
-            {% else %}
-                <div class="status-badge" style="background:#334155;">❓ {{ pred }}</div>
-            {% endif %}
-            
-            <div style="margin-top:20px;">
-                <strong>Confidence Score: {{ report.confidence_percentage }}%</strong>
-                <div class="progress">
-                    <div class="progress-bar {% if pred == 'True' or pred == 'Mostly True' %}safe-bar{% elif pred == 'False' %}danger-bar{% else %}suspicious-bar{% endif %}" 
-                         style="width: {{ report.confidence_percentage }}%;"></div>
-                </div>
+{% set pred = report.prediction %}
+{% set band = 'safe' if pred in ['True', 'Mostly True'] else
+              'suspicious' if pred in ['Partially True', 'Misleading'] else
+              'danger' if pred == 'False' else 'neutral' %}
+
+<div class="crumbs">
+    <a href="/verify">Fact checker</a><span>/</span><span>Verification report</span>
+</div>
+
+<div class="page-head">
+    <span class="eyebrow">Claim verification</span>
+    <h1>Verification <span class="gradient-text">Report</span></h1>
+    <p>The label below was produced by a language model working over the retrieved passages shown
+       underneath it. It is a reading aid; the sources are the evidence.</p>
+</div>
+
+<section class="card fade-in">
+    <div class="verdict-head">
+        <div class="ring {{ 'ring-safe' if band == 'safe' else 'ring-medium' if band == 'suspicious' else 'ring-critical' if band == 'danger' else 'ring-neutral' }}"
+             style="--score: {{ report.confidence_percentage | int }}" role="img"
+             aria-label="Model-stated confidence {{ report.confidence_percentage }} out of 100">
+            <div class="ring-num">
+                <strong>{{ report.confidence_percentage }}%</strong>
+                <span>confidence</span>
             </div>
         </div>
-
-        <div class="details-grid">
-            <div class="detail-box" style="grid-column: span 2;">
-                <h3>📑 Closest Matching Source</h3>
-                {% if report.closest_matching_article %}
-                    <a href="{{ report.closest_matching_article }}" target="_blank" style="color:#3b82f6;">{{ report.closest_matching_article }}</a>
+        <div class="verdict-text">
+            <div class="btn-row">
+                <span class="badge badge-{{ band }} badge-lg">{{ pred or 'Insufficient Evidence' }}</span>
+                <span class="badge badge-info">News verification</span>
+            </div>
+            <p class="subject" title="{{ claim }}">&ldquo;{{ claim }}&rdquo;</p>
+            <p class="headline">
+                {% if pred == 'Insufficient Evidence' %}
+                    No corroborating passage was retrieved, or the explanation model was unavailable, so
+                    no judgement is being offered.
                 {% else %}
-                    <p>No matching source found.</p>
+                    Judged against {{ report.sources_checked | length }} retrieved source(s).
                 {% endif %}
-            </div>
-            
-            {% if report.llm_insight %}
-            <div class="detail-box" style="grid-column: span 2; background: linear-gradient(145deg, #1e293b, #0f172a); border: 1px solid #3b82f6;">
-                <h3>🤖 AI Analysis & Insights</h3>
-                <p style="font-size: 1.05em; color: #f8fafc; line-height: 1.6; font-weight: 500;">{{ report.llm_insight }}</p>
-            </div>
-            {% endif %}
-            
-            {% if report.evidence_summary %}
-            <div class="detail-box" style="grid-column: span 2;">
-                <h3>💡 Trusted Fact</h3>
-                <p style="white-space: pre-wrap; font-size: 0.95em; color: #e2e8f0; line-height: 1.6;">{{ report.evidence_summary }}</p>
-            </div>
-            {% endif %}
-            
-            <div class="detail-box" style="grid-column: span 2;">
-                <h3>📚 Sources and Scraped Content</h3>
-                <ul style="list-style-type: none; padding-left: 0;">
-                    {% for source in report.sources_checked %}
-                        <li style="margin-bottom: 20px;">
-                            <a href="{{ source.url }}" target="_blank" style="color:#cbd5e1; font-weight: bold;">{{ source.url }}</a>
-                            <div style="margin-top: 10px; padding: 15px; background: rgba(0,0,0,0.2); border-left: 3px solid #3b82f6; border-radius: 4px;">
-                                <p style="font-size: 0.9em; color: #94a3b8; margin: 0; max-height: 200px; overflow-y: auto; white-space: pre-wrap;">{{ source.text }}</p>
-                            </div>
-                        </li>
-                    {% else %}
-                        <li>No sources could be processed.</li>
-                    {% endfor %}
-                </ul>
-            </div>
-        </div>
-
-        <div style="text-align: center;">
-            <a href="/verify" class="btn-link">Verify Another Claim</a>
+            </p>
+            <p class="card-note">
+                Confidence is the model's own stated figure. It is not a probability of truth and does
+                not measure how much evidence was found; where retrieval was thin it should read low,
+                and an <em>Insufficient Evidence</em> result always reads zero.
+            </p>
         </div>
     </div>
+
+    <div class="btn-row" style="margin-top:18px;">
+        <a class="btn btn-ghost btn-sm" href="/verify">Verify another claim</a>
+        <a class="btn btn-primary btn-sm" href="/">Back to threat scanning</a>
+    </div>
+</section>
+
+{% if report.llm_insight %}
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12h8M12 8v8"/></svg>
+        <h2>Model reasoning</h2>
+        <span class="spacer"></span>
+        <span class="card-note">generated text, not measured fact</span>
+    </div>
+    <p style="font-size:.95rem; line-height:1.65;">{{ report.llm_insight }}</p>
+</section>
+{% endif %}
+
+<div class="split">
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            <h2>Closest matching source</h2>
+        </div>
+        {% if report.closest_matching_article %}
+        <p class="mono" style="word-break:break-all;">
+            <a href="{{ report.closest_matching_article }}" rel="noopener noreferrer nofollow"
+               target="_blank">{{ report.closest_matching_article }}</a>
+        </p>
+        {% else %}
+        <p class="card-note">No single passage stood out as the closest match.</p>
+        {% endif %}
+
+        {% if report.evidence_summary %}
+        <h3 class="section-title">Supporting text as retrieved</h3>
+        <div class="evidence">{{ report.evidence_summary }}</div>
+        <p class="card-note" style="margin-top:10px;">
+            This excerpt was extracted from the page during this check. It is quoted as found, not
+            paraphrased, and the page may have changed since.
+        </p>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/></svg>
+            <h2>What this check consulted</h2>
+        </div>
+        <dl>
+            {{ metric('Verdict', pred or 'Insufficient Evidence', '') }}
+            {{ metric('Model confidence', report.confidence_percentage ~ '%', '') }}
+            {{ metric('Sources with text', report.sources_checked | length, '') }}
+            {{ metric('From trusted domains', report.sources_checked | selectattr('trusted') | list | length, '') }}
+        </dl>
+        <p class="card-note" style="margin-top:12px;">
+            "Trusted" here means the host is on this deployment's configured list of news and
+            fact-checking domains. Anything outside that list is still shown, weighted lower, and
+            labelled as such below.
+        </p>
+    </section>
 </div>
+
+<section class="card">
+    <div class="card-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7"/></svg>
+        <h2>Retrieved sources and extracted text</h2>
+        <span class="spacer"></span>
+        <span class="card-note">{{ report.sources_checked | length }} shown</span>
+    </div>
+    {% if report.sources_checked %}
+    {% for source in report.sources_checked %}
+    <div class="disclosure">
+        <summary>
+            <span class="url-cell" title="{{ source.url }}">{{ source.url }}</span>
+            <span class="badge {{ 'badge-ok' if source.trusted else 'badge-neutral' }}">
+                {{ 'configured domain' if source.trusted else 'outside the list' }}
+            </span>
+            {% if source.similarity is defined and source.similarity is not none %}
+            <span class="mono" style="font-size:.74rem;">similarity
+                {{ (source.similarity * 100) | round(1) }}%</span>
+            {% endif %}
+        </summary>
+        <div class="disclosure-body">
+            <div class="evidence">{{ source.text }}</div>
+            <p class="card-note" style="margin-top:10px;">
+                <a href="{{ source.url }}" rel="noopener noreferrer nofollow" target="_blank">Open the
+                source</a> &mdash; links to scanned material are never fetched or rendered by this page;
+                opening one is your own action.
+            </p>
+        </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <p class="card-note">
+        No article text could be extracted for this claim, which is why the verdict reads
+        <em>Insufficient Evidence</em>. Nothing has been invented to fill the gap.
+    </p>
+    {% endif %}
+</section>
 
 {% endblock %}
