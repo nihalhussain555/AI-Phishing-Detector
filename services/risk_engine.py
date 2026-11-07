@@ -37,10 +37,15 @@ class RiskEngine:
         result["drivers"] = self.ml_model.feature_contributions(url)
         return result
         
-    def analyze_url(self, url):
-        """Generates the overall risk score and classification."""
-        
-        conn_result = self.connectivity.check_connectivity(url)
+    def analyze_url(self, url, deadline=None):
+        """Generates the overall risk score and classification.
+
+        *deadline* is a time.perf_counter() instant handed to every outbound
+        hop so the scan can return a real verdict within the worker's time
+        limit instead of being killed mid-flight.
+        """
+
+        conn_result = self.connectivity.check_connectivity(url, deadline=deadline)
 
         # A refused internal target is a policy decision, not a threat
         # verdict. Scoring it "Dangerous 100%" would misreport the user's
@@ -80,7 +85,7 @@ class RiskEngine:
                 "ml_details": ml_result
             }
             
-        trust_result = self.trust.analyze(url)
+        trust_result = self.trust.analyze(url, deadline=deadline)
 
         # If the page is a 404/dead page or a parked/placeholder domain,
         # say so clearly instead of letting it fall through to a generic
@@ -156,8 +161,14 @@ class RiskEngine:
             conn_risk = 50
             reasoning.append("No HTTPS encryption.")
         elif not conn_result.get("ssl_valid"):
-            conn_risk = 80
-            reasoning.append("Invalid SSL Certificate.")
+            # Only a chain the check actually rejected is evidence against the
+            # site. A check that never completed proves nothing, so it charges
+            # nothing - and says which of the two happened.
+            if conn_result.get("ssl_check") == "rejected":
+                conn_risk = 80
+                reasoning.append("Invalid SSL Certificate.")
+            else:
+                reasoning.append("TLS certificate not assessed by this scan (no risk charged).")
         else:
             reasoning.append("Connection is secure.")
             

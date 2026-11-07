@@ -58,7 +58,7 @@
             <div class="score-line">
                 <span>Risk <strong class="mono">{{ risk_score ~ '%' if risk_score is not none else 'not scored' }}</strong></span>
                 <div class="progress">
-                    <div class="progress-bar {{ 'danger-bar' if risk_score >= 70 else 'suspicious-bar' if risk_score >= 40 else 'safe-bar' }}"
+                    <div class="progress-bar {{ 'danger-bar' if (risk_score or 0) >= 70 else 'suspicious-bar' if (risk_score or 0) >= 40 else 'safe-bar' }}"
                          style="width: {{ risk_score or 0 }}%;"></div>
                 </div>
                 <span>Confidence <strong class="mono">{{ confidence ~ '%' if confidence is not none else 'not recorded' }}</strong></span>
@@ -145,7 +145,12 @@
             {{ metric('Reached', 'Yes' if conn.reachable else ('Refused by policy' if conn.ssrf_blocked else 'No'), '') }}
             {{ metric('HTTP status', conn.http_status, '') }}
             {{ metric('HTTPS used', 'Yes' if conn.https_enabled else 'No', '') }}
-            {{ metric('SSL certificate valid', 'Yes' if conn.ssl_valid else 'No', '') }}
+            {% if conn.https_enabled %}
+              {% if conn.ssl_valid %}{% set ssl_state = 'Yes' %}
+              {% elif conn.ssl_check == 'rejected' %}{% set ssl_state = 'No' %}
+              {% else %}{% set ssl_state = 'not assessed' %}{% endif %}
+            {% else %}{% set ssl_state = 'n/a' %}{% endif %}
+            {{ metric('SSL certificate valid', ssl_state, '') }}
             {{ metric('Certificate issuer', conn.ssl_issuer, '') }}
             {{ metric('Certificate expires', conn.ssl_expires, '') }}
             {{ metric('Redirect hops', conn.redirect_count, '') }}
@@ -174,13 +179,19 @@
             <h2>Page trust analysis</h2>
         </div>
         {% if trust %}
+        {% set tscore = trust.trust_score if trust.trust_score is number else none %}
+        {% if tscore is not none %}
         <div class="hero-row">
-            {{ ring(100 - trust.trust_score, '', 'trust gap', true) }}
+            {{ ring(100 - tscore, '', 'trust gap', true) }}
             <div>
-                <p class="card-note">Trust score <strong class="mono">{{ trust.trust_score }}/100</strong>
+                <p class="card-note">Trust score <strong class="mono">{{ tscore }}/100</strong>
                     (higher is safer). Inverted into the 40% trust factor of the final risk score.</p>
             </div>
         </div>
+        {% else %}
+        <p class="card-note">The trust layer recorded no numeric score for this scan, so none of the
+            final risk score came from page content.</p>
+        {% endif %}
         <ul class="list-plain">
             {% for exp in trust.explanation %}
             <li class="{{ 'dir-risk' if exp.startswith('-') else ('dir-safe' if exp.startswith('+') else '') }}">{{ exp }}</li>
@@ -231,7 +242,7 @@
         </div>
         {% if ml %}
         <dl>
-            {{ metric('Phishing probability', ml.risk_score | round(1) ~ '%', '') }}
+            {{ metric('Phishing probability', (ml.risk_score | round(1) ~ '%') if ml.risk_score is number else none, '') }}
         </dl>
         <p class="card-note">The classifier reads the address itself: 45 lexical features covering structure,
             host, brand similarity and TLD. It never sees page content, so it is combined with the

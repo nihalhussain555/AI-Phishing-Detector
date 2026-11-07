@@ -14,12 +14,22 @@ class Config:
     # its own subset to validate_upload, and the settings page lists this.
     ALLOWED_UPLOAD_EXTENSIONS = {".eml", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
-    RATE_LIMIT_DEFAULT = os.getenv("RATE_LIMIT_DEFAULT", "60 per hour")
+    # The default budget covers every route that is not throttled on its own,
+    # including /health. Render probes the health endpoint on a timer and
+    # shares the anonymous key of the last request through the load balancer,
+    # so a tight default here would let the platform's own probes exhaust the
+    # bucket and serve 429s to real visitors.
+    RATE_LIMIT_DEFAULT = os.getenv("RATE_LIMIT_DEFAULT", "600 per hour")
     RATE_LIMIT_SCAN = os.getenv("RATE_LIMIT_SCAN", "30 per hour")
 
     # Single explicit origin in production (the deployed frontend). Empty
     # means same-origin only, which is the safe default for this app.
     CORS_ORIGIN = os.getenv("CORS_ORIGIN", "").strip()
+
+    # How long a browser session - and therefore a CSRF token minted from it
+    # - stays valid. The app has no accounts, so this only bounds the window
+    # in which a page left open can submit a state-changing form.
+    SESSION_LIFETIME_SECONDS = int(os.getenv("SESSION_LIFETIME_SECONDS", 2 * 24 * 3600))
     
     TRUSTED_NEWS_SOURCES = [
         # Wire services / global agencies

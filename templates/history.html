@@ -120,9 +120,12 @@
                         <div class="cell-actions">
                             <a class="btn btn-ghost btn-sm" href="/history/{{ scan._id }}">Open</a>
                             <a class="btn btn-ghost btn-sm" href="/history/{{ scan._id }}/report.pdf">PDF</a>
+                            {% if csrf_input %}
                             <form action="/history/{{ scan._id }}/delete" method="POST">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_input }}">
                                 <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                             </form>
+                            {% endif %}
                         </div>
                     </td>
                 </tr>

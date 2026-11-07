@@ -33,12 +33,13 @@
             <p class="subject" title="{{ s.subject }}">{{ s.subject or '(no subject header)' }}</p>
             {% if ex %}<p class="headline">{{ ex.headline }}</p>{% endif %}
             <div class="score-line">
-                <span>Score <strong class="mono">{{ s.risk_score }}/100</strong></span>
+                {% set score = s.risk_score if s.risk_score is number else 0 %}
+                <span>Score <strong class="mono">{{ s.risk_score if s.risk_score is number else 'not scored' }}/100</strong></span>
                 <div class="progress">
-                    <div class="progress-bar {{ 'danger-bar' if s.risk_score >= 70 else 'suspicious-bar' if s.risk_score >= 40 else 'safe-bar' }}"
-                         style="width: {{ s.risk_score }}%;"></div>
+                    <div class="progress-bar {{ 'danger-bar' if score >= 70 else 'suspicious-bar' if score >= 40 else 'safe-bar' }}"
+                         style="width: {{ score }}%;"></div>
                 </div>
-                <span>Confidence <strong class="mono">{{ s.confidence }}%</strong></span>
+                <span>Confidence <strong class="mono">{{ s.confidence if s.confidence is number else 'not recorded' }}%</strong></span>
             </div>
             <p class="card-note">{{ ex.summary if ex and ex.summary else 'Scored from the indicators this message actually carries.' }}</p>
         </div>
@@ -84,7 +85,7 @@
         <h3 class="section-title">Authentication as declared in this copy</h3>
         <div class="auth-grid">
             {% for mech in ['spf', 'dkim', 'dmarc'] %}
-            {% set outcome = d.authentication.results.get(mech) %}
+            {% set outcome = d.authentication.results.get(mech) if d.authentication and d.authentication.results else none %}
             <span class="auth-chip {{ 'auth-pass' if outcome == 'pass' else 'auth-fail' if outcome in ['fail', 'softfail', 'permerror'] else 'auth-none' if outcome else 'auth-unknown' }}">
                 {{ mech | upper }}: {{ outcome or 'no verdict header' }}
             </span>
@@ -170,7 +171,7 @@
         {% for a in d.attachments %}
         <div class="att-row">
             <span class="fname">{{ a.filename or '(unnamed part)' }}</span>
-            <span class="score">{{ (a.size_bytes / 1024) | round(1) }} KB</span>
+            <span class="score">{{ ((a.size_bytes / 1024) | round(1)) ~ ' KB' if a.size_bytes is number else 'size not declared' }}</span>
             <span class="meta">
                 Declared type {{ a.content_type }}
                 {%- if a.zip_encrypted %} &middot; password-protected archive, contents not inspectable{% endif %}

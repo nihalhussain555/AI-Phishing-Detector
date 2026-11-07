@@ -37,8 +37,8 @@
             <form action="/verify" method="POST">
                 <div class="field">
                     <label class="sr-only" for="claim">Claim to verify</label>
-                    <textarea id="claim" name="claim" rows="4" maxlength="2000" required
-                              placeholder="Enter the claim you want to verify..."></textarea>
+                    <textarea id="claim" name="claim" rows="4" maxlength="{{ max_chars or 600 }}" required
+                              placeholder="Enter the claim you want to verify...">{{ claim or '' }}</textarea>
                 </div>
                 <div class="btn-row" style="margin-top:16px;">
                     <button type="submit" class="btn btn-primary">Verify claim</button>
@@ -58,8 +58,8 @@
         <ul class="steps">
             <li><span><strong>Retrieval</strong> &mdash; candidate articles are fetched from the trusted
                 news and fact-checking domains configured for this build, and their text is extracted.</span></li>
-            <li><span><strong>Similarity</strong> &mdash; each passage is compared to the claim with
-                sentence embeddings; the closest matching source is kept.</span></li>
+            <li><span><strong>Similarity</strong> &mdash; each passage is compared to the claim with a
+                TF-IDF vector scored over every retrieved article at once; the closest match is kept.</span></li>
             <li><span><strong>Judgement</strong> &mdash; a language model reads the retrieved evidence and
                 the claim, and returns a label with a confidence figure.</span></li>
             <li><span><strong>Display</strong> &mdash; the label, the source it came from and the supporting

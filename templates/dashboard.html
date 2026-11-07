@@ -46,7 +46,7 @@
             <span class="kpi-label">URLs scanned</span>
         </div>
         <span class="kpi-value">{{ stats.scan_types.url }}</span>
-        <span class="kpi-foot">{{ t.scans }} total scans across all analyzers</span>
+        <span class="kpi-foot">{{ t.scans }} scans in the last {{ window_days }} days, across all analyzers</span>
     </article>
 
     <article class="card kpi kpi--danger">
@@ -56,7 +56,7 @@
             <span class="kpi-label">Phishing detected</span>
         </div>
         <span class="kpi-value">{{ t.phishing }}</span>
-        <span class="kpi-foot">{{ t.phishing_rate }}% of stored scans verdicted as phishing or dangerous</span>
+        <span class="kpi-foot">{{ t.phishing_rate }}% of the {{ t.scans }} scans in this window verdicted as phishing or dangerous</span>
     </article>
 
     <article class="card kpi kpi--warn">
@@ -87,7 +87,7 @@
             <span class="kpi-label">Threat level</span>
         </div>
         <span class="threat-word {{ level | lower }}">{{ level }}</span>
-        <span class="kpi-foot">Highest severity recorded in any stored scan</span>
+        <span class="kpi-foot">Highest severity recorded in this window</span>
     </article>
 </section>
 

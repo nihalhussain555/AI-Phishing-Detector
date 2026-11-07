@@ -24,6 +24,10 @@ threadpoolctl==3.5.0
 xgboost==2.1.4
 
 requests==2.32.4
+# Direct import, not merely a requests transitive: connectivity_service verifies
+# certificates against this bundle so the cert check trusts what the fetch
+# trusted. Pinned so a Render build cannot drift onto a different CA set.
+certifi==2026.7.22
 beautifulsoup4==4.13.4
 lxml==6.0.0
 trafilatura==2.0.0
@@ -38,6 +42,8 @@ opencv-python-headless==5.0.0.93
 # PDF scan reports (services/export_service.py)
 fpdf2==2.9.0
 
-# Training / retraining tooling only, never imported while serving requests
-pandas==2.2.3
-imbalanced-learn==0.13.0
+# Training and retraining only - model/train_model.py, model/pre_process.py.
+# Installed with: pip install -r requirements-dev.txt
+# They stay out of this file because pandas alone is tens of megabytes of
+# resident memory, and a free Render instance has 512 MB to spend on the
+# layers that actually serve a request.

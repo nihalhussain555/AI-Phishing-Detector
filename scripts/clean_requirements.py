@@ -1,3 +1,21 @@
+"""Experimental dependency trimmer. NOT part of the deployment.
+
+requirements.txt is the deployment contract: it is hand-grouped, commented,
+and pinned to exactly what model/phishing_model.pkl was validated against.
+This script writes a separate file (requirements_clean.txt) by walking the
+repo for import statements, and that approach is known to be wrong here:
+
+  * it compares the import name to the package name, so Flask-Limiter
+    (imported as ``flask_limiter``) is dropped and the app cannot boot;
+  * it discards the grouping comments, including the note that pins must
+    move only together with a retrain;
+  * it scans every .py file, including model/train_model.py, so it re-adds
+    the training-only packages the runtime image is meant to exclude.
+
+It is kept for reference only. Do not point Render's build command at its
+output, and delete requirements_clean.txt if it reappears.
+"""
+
 import os
 import ast
 from pathlib import Path

@@ -9,17 +9,27 @@ from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
-import trafilatura
 from groq import Groq
 import json
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from utils.source_manager import SourceManager
+from utils.ssrf_guard import budget_from_deadline, safe_get
 
 # ---------------------------------------------------------------------------
 # Logging configuration (Flask app can configure handlers as needed)
 # ---------------------------------------------------------------------------
 logger = logging.getLogger(__name__)
+
+#: Wall-clock budgets for one verification. The pipeline is search -> fetch
+#: several articles -> rank -> LLM, so without a shared deadline a claim that
+#: matches many slow sites runs far past the worker timeout and the visitor
+#: gets nothing.
+VERIFY_BUDGET_SECONDS = 60
+MAX_ARTICLES_FETCHED = 5
+#: Body cap per article. Enough for a long news piece, small enough that a
+#: handful of articles cannot exhaust a free-tier instance.
+ARTICLE_MAX_BYTES = 500_000
 
 # ---------------------------------------------------------------------------
 # Helper utilities
@@ -63,11 +73,13 @@ class GNewsService:
             "max": self.MAX_RESULTS,
             "apikey": self.api_key,
         }
-        logger.info("[GNewsService] Requesting %s with params %s", self.ENDPOINT, params)
+        # The params dict carries the key, so only the endpoint and the query
+        # are logged.
+        logger.info("[GNewsService] Requesting %s for query %r", self.ENDPOINT, query)
         # Simple retry logic (2 attempts) with exponential backoff
         for attempt in range(2):
             try:
-                resp = self.session.get(self.ENDPOINT, params=params, timeout=20)
+                resp = self.session.get(self.ENDPOINT, params=params, timeout=10)
                 # If we get a 400 Bad Request, it's likely an API key or query issue – stop retrying
                 if resp.status_code == 400:
                     logger.error("[GNewsService] 400 Bad Request – likely invalid API key or query. Skipping GNews.")
@@ -108,7 +120,7 @@ class DuckDuckGoService:
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": self.USER_AGENT})
 
-    def search(self, query: str) -> List[str]:
+    def search(self, query: str, deadline: float = None) -> List[str]:
         logger.info("[DuckDuckGoService] Query: %s", query)
         encoded = urllib.parse.quote_plus(query + " news")
         url = f"https://html.duckduckgo.com/html/?q={encoded}"
@@ -122,7 +134,7 @@ class DuckDuckGoService:
             return []
         soup = BeautifulSoup(resp.text, "html.parser")
         raw_links: List[str] = []
-        for a in soup.select('a.result__a'):
+        for a in soup.select('a.result__a')[: self.MAX_RESULTS]:
             href = a.get('href')
             if not href:
                 continue
@@ -134,15 +146,19 @@ class DuckDuckGoService:
                     href = uddg[0]
             if not _is_valid_url(href):
                 continue
-            final_url = href
-            try:
-                head_resp = self.session.head(href, allow_redirects=True, timeout=5)
-                final_url = head_resp.url
-            except Exception:
-                pass
-            if final_url not in raw_links:
-                raw_links.append(final_url)
-                logger.debug("[DuckDuckGoService] Found URL: %s", final_url)
+            # A HEAD request with allow_redirects=True followed whatever the
+            # listing pointed at - including a private address - with no
+            # validation. The guard resolves the final URL instead, one
+            # validated hop at a time, reading nothing but headers' worth of
+            # body.
+            if deadline is not None and time.perf_counter() >= deadline:
+                logger.info("[DuckDuckGoService] Out of time; keeping unexpanded links.")
+                raw_links.append(href)
+                continue
+            attempt = safe_get(href, timeout=5, max_bytes=1,
+                               budget=budget_from_deadline(deadline, 5))
+            raw_links.append(attempt["final_url"] if attempt["response"] else href)
+            logger.debug("[DuckDuckGoService] Found URL: %s", raw_links[-1])
         unique = list(dict.fromkeys(raw_links))[: self.MAX_RESULTS]
         logger.info("[DuckDuckGoService] Returned %d unique URLs", len(unique))
         return unique
@@ -213,77 +229,99 @@ class ExtractionService:
 
     @staticmethod
     def _generate_url_variations(url: str) -> List[str]:
-        """Generate variations of the URL by swapping common space characters in the last path segment."""
+        """Alternate spellings of the last path segment (hyphen/underscore/
+        percent-space) for sites whose URL style varies between listings.
+
+        Capped at two attempts: each variation is another outbound fetch, and
+        a long list of them multiplies the request's worst-case latency for a
+        marginal gain in hit rate.
+        """
         parsed = urlparse(url)
         path = parsed.path
         if not path or path == '/':
             return [url]
-            
+
         segments = path.split('/')
         last_segment = segments[-1] if segments[-1] else (segments[-2] if len(segments) > 1 else "")
-        
+
         if not last_segment:
             return [url]
-            
+
         decoded_segment = urllib.parse.unquote(last_segment)
         base_words = re.split(r'[-_+ ]', decoded_segment)
         base_words = [w for w in base_words if w]
-        
+
         if len(base_words) <= 1:
             return [url]
-            
+
         variations = []
-        for sep in ['_', '-', '+', '%20']:
+        for sep in ['-', '%20']:
             if sep == '%20':
                 new_segment = urllib.parse.quote(" ".join(base_words))
             else:
                 new_segment = sep.join([urllib.parse.quote(w) for w in base_words])
-                
+
             new_path = path.replace(last_segment, new_segment)
             new_url = urllib.parse.urlunparse(parsed._replace(path=new_path))
             if new_url not in variations:
                 variations.append(new_url)
-                
+
         # Ensure original url is first
         if url in variations:
             variations.remove(url)
         variations.insert(0, url)
-        
-        return variations
+
+        return variations[:2]
 
     @staticmethod
-    def extract(url: str) -> Any:
+    def extract(url: str, deadline: float = None) -> Any:
         logger.info("[ExtractionService] Extracting URL: %s", url)
-        
-        url_variations = ExtractionService._generate_url_variations(url)
-        
-        for variant_url in url_variations:
+
+        for variant_url in ExtractionService._generate_url_variations(url):
+            if deadline is not None and time.perf_counter() >= deadline:
+                logger.info("[ExtractionService] Time budget spent; stopping extraction.")
+                return None
+            # Everything here goes through the SSRF guard. Search-result URLs
+            # are attacker-influenceable, so trafilatura.fetch_url (its own
+            # client, its own redirects, no address validation) and a bare
+            # requests.get were both a path to the instance's own network.
+            attempt = safe_get(variant_url, timeout=10, max_bytes=ARTICLE_MAX_BYTES,
+                               headers=ExtractionService._HEADERS,
+                               budget=budget_from_deadline(deadline, 12))
+            response = attempt["response"]
+            if response is None:
+                if attempt["blocked_reason"]:
+                    logger.info("[ExtractionService] Refused %s: %s",
+                                variant_url, attempt["blocked_reason"])
+                continue
+
+            content = response.content
             try:
-                # trafilatura.fetch_url does not accept a timeout kwarg; using default behavior
-                downloaded = trafilatura.fetch_url(variant_url)
-                if downloaded:
-                    text = trafilatura.extract(downloaded)
-                    if text and len(text) >= ExtractionService.MIN_LENGTH:
-                        logger.debug("[ExtractionService] trafilatura succeeded for %s", variant_url)
-                        return ExtractionService._clean(text)
+                import trafilatura
+                downloaded = content.decode(response.encoding or "utf-8", "replace")
+                text = trafilatura.extract(downloaded)
             except Exception as e:
-                logger.warning("[ExtractionService] trafilatura error for %s: %s", variant_url, e)
-                
+                logger.debug("[ExtractionService] trafilatura error for %s: %s", variant_url, e)
+                text = None
+            if text and len(text) >= ExtractionService.MIN_LENGTH:
+                logger.debug("[ExtractionService] trafilatura succeeded for %s", variant_url)
+                return ExtractionService._clean(text)
+
             try:
-                resp = requests.get(variant_url, headers=ExtractionService._HEADERS, timeout=10)
-                resp.raise_for_status()
-                soup = BeautifulSoup(resp.content, "lxml")
+                soup = BeautifulSoup(content, "lxml")
                 for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
                     tag.decompose()
                 paragraphs = [p.get_text(" ", strip=True) for p in soup.find_all("p")]
                 text = " ".join(p for p in paragraphs if p)
                 if text and len(text) >= ExtractionService.MIN_LENGTH:
-                    logger.debug("[ExtractionService] BeautifulSoup fallback succeeded for %s", variant_url)
+                    logger.debug("[ExtractionService] BeautifulSoup fallback succeeded for %s",
+                                 variant_url)
                     return ExtractionService._clean(text)
             except Exception as e:
-                logger.warning("[ExtractionService] BeautifulSoup fallback error for %s: %s", variant_url, e)
-                
-        logger.info("[ExtractionService] Extraction failed or text too short for all variations of %s", url)
+                logger.warning("[ExtractionService] BeautifulSoup fallback error for %s: %s",
+                               variant_url, e)
+
+        logger.info("[ExtractionService] Extraction failed or text too short for %s", url)
         return None
 
     @staticmethod
@@ -307,8 +345,10 @@ class GroqInsightService:
         self.api_key = os.getenv("GROQ_API_KEY")
         self.model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
         if self.api_key:
-            # The SDK automatically targets the correct groq endpoint
-            self.client = Groq(api_key=self.api_key)
+            # The SDK automatically targets the correct groq endpoint. The
+            # timeout is explicit: the SDK default is long enough to blow the
+            # request budget on its own.
+            self.client = Groq(api_key=self.api_key, timeout=20)
         else:
             self.client = None
 
@@ -415,19 +455,31 @@ Respond strictly in the following JSON format without any markdown backticks:
                             result = json.loads(json_match.group(0))
                         except json.JSONDecodeError as e2:
                             logger.error("[GroqInsightService] Regex JSON extraction also failed: %s", e2)
-                            result = {"prediction": "Insufficient Evidence", "confidence": 0, "insight": f"Failed to parse LLM response: {e2}"}
+                            result = {"prediction": "Insufficient Evidence", "confidence": 0,
+                                      "insight": "The explanation model returned an unreadable answer."}
                     else:
                         logger.error("[GroqInsightService] No JSON found in LLM response.")
                         result = {"prediction": "Insufficient Evidence", "confidence": 0, "insight": "LLM returned non‑JSON output.", "raw_output": content}
 
+            # The model owns this field, so it may be "85%", "high" or absent.
+            # int() on any of those would raise and fail the whole request.
+            raw_confidence = result.get("confidence", 0)
+            try:
+                confidence = int(float(str(raw_confidence).strip().rstrip("%")))
+            except (TypeError, ValueError):
+                logger.warning("[GroqInsightService] Non-numeric confidence %r; reporting 0.",
+                               raw_confidence)
+                confidence = 0
+
             return {
-                "prediction": result.get("prediction", "Insufficient Evidence"),
-                "confidence": int(result.get("confidence", 0)),
-                "insight": result.get("insight", "")
+                "prediction": str(result.get("prediction", "Insufficient Evidence"))[:60],
+                "confidence": max(0, min(100, confidence)),
+                "insight": str(result.get("insight", ""))[:2000],
             }
         except Exception as e:
-            logger.error("[GroqInsightService] Failed to verify: %s", e)
-            return {"prediction": "Insufficient Evidence", "confidence": 0, "insight": f"LLM Error: {e}"}
+            logger.exception("[GroqInsightService] Failed to verify")
+            return {"prediction": "Insufficient Evidence", "confidence": 0,
+                    "insight": "The explanation model could not be reached."}
 
 # ---------------------------------------------------------------------------
 # Service: Deduplication (stage 6)
@@ -532,6 +584,7 @@ class NewsVerificationService:
         self.groq_service = GroqInsightService()
 
     def verify_claim(self, claim: str) -> Dict[str, Any]:
+        deadline = time.perf_counter() + VERIFY_BUDGET_SECONDS
         logger.info("[NewsVerification] Starting verification for claim: %s", claim)
         search_query = claim
         logger.info("[NewsVerification] Optimised search query: %s", search_query)
@@ -539,20 +592,26 @@ class NewsVerificationService:
         urls = self.gnews_service.fetch(search_query)
         if len(urls) < self.MIN_ARTICLES:
             logger.info("[NewsVerification] GNews insufficient (%d). Falling back to DuckDuckGo.", len(urls))
-            urls = self.dedup_service.deduplicate(urls + self.duck_service.search(search_query))
+            urls = self.dedup_service.deduplicate(urls + self.duck_service.search(search_query, deadline))
         if len(urls) < self.MIN_ARTICLES:
             logger.info("[NewsVerification] Still insufficient (%d). Falling back to Wikipedia.", len(urls))
             urls = self.dedup_service.deduplicate(urls + self.wikipedia_service.search(search_query))
         if not urls:
             return self._insufficient_evidence("All retrieval stages failed – no URLs collected.")
         logger.info("[NewsVerification] Collected %d candidate URLs after fallbacks.", len(urls))
+        # Fetching an article is the expensive stage; past a handful the extra
+        # evidence is marginal while the latency is not.
+        urls = urls[:MAX_ARTICLES_FETCHED]
         # Stage 4 – Extraction
         extracted = []
         for url in urls:
             if not _is_valid_url(url):
                 logger.warning("[NewsVerification] Invalid URL skipped: %s", url)
                 continue
-            text = self.extraction_service.extract(url)
+            if time.perf_counter() >= deadline:
+                logger.warning("[NewsVerification] Time budget spent during extraction.")
+                break
+            text = self.extraction_service.extract(url, deadline)
             if text:
                 extracted.append({
                     "url": url,

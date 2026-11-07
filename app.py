@@ -5,9 +5,10 @@ import time
 
 from flask import Flask, g, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import config
-from rate_limits import limiter
+from rate_limits import limiter, rate_limit_key
 from routes.api_routes import api_bp
 from routes.dashboard_routes import dashboard_bp
 from routes.email_routes import email_bp
@@ -15,6 +16,7 @@ from routes.history_routes import history_bp
 from routes.qr_routes import qr_bp
 from routes.scan_routes import scan_bp
 from routes.verify_routes import verify_bp
+from utils.csrf import csrf_token_for_forms
 
 
 def configure_logging(app):
@@ -38,7 +40,23 @@ def create_app():
     app = Flask(__name__)
     configure_logging(app)
 
+    # Render terminates TLS at its own load balancer, so every request
+    # arrives from that proxy's address. Without trusting the forwarded
+    # header the rate limiter would key every visitor on the internet to the
+    # same bucket and the whole site would 429 after a few dozen page views.
+    # Only one hop is trusted, which is exactly what the platform adds.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=0)
+
+    # A generated key keeps the app bootable when the variable is unset, but
+    # it changes on every restart and differs per worker, so flash messages
+    # and any cookie-signed state break. Set SECRET_KEY in the deployment to
+    # make them stable.
     app.config["SECRET_KEY"] = os.getenv("SECRET_KEY") or os.urandom(32).hex()
+    # The state-changing forms here are same-origin only, so Lax keeps the
+    # session cookie from riding along on a cross-site POST, which is what the
+    # CSRF token below is checked against.
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["PERMANENT_SESSION_LIFETIME"] = config.Config.SESSION_LIFETIME_SECONDS
     # The framework-level ceiling is the largest of the per-feature ones;
     # each upload route then enforces its own, smaller limit after checking
     # the filename, so an oversized .eml is refused by the analyser that
@@ -78,20 +96,28 @@ def create_app():
 
     @app.route("/health")
     def health():
-        """Liveness plus a real database round trip, for Render health checks."""
-        from database.mongodb import db_available
-        from services.phishing_ml import model_ready
+        """Liveness plus a real dependency round trip, for Render health checks.
+
+        The model loads lazily so a heavy or missing artifact can never block
+        boot, which means the first probe is what actually proves it can be
+        read - that cost is paid once, here, rather than on a visitor's scan.
+        """
+        from database.mongodb import db_available, mongo_configured
+        from services.phishing_ml import ensure_model, model_available
+
         payload = {
             "status": "ok",
-            "database": "connected" if db_available else "unavailable",
-            "ml_model": "loaded" if model_ready else "not_loaded",
+            "database": "connected" if db_available else (
+                "configured_unreachable" if mongo_configured else "not_configured"),
+            "ml_model": "loaded" if ensure_model() else "unavailable",
             "version": os.getenv("APP_VERSION", "1.0"),
         }
-        # Report degraded rather than ok when a dependency is down, so a
-        # health check can actually fail instead of lying.
-        if not model_ready:
+        # A deployment whose classifier artifact cannot be read is not healthy:
+        # every scan would silently fall back to rules alone.
+        if payload["ml_model"] != "loaded":
             payload["status"] = "degraded"
-        return jsonify(payload), (200 if payload["status"] == "ok" else 503)
+            return jsonify(payload), 503
+        return jsonify(payload), 200
 
     @app.errorhandler(404)
     def not_found(e):
@@ -153,19 +179,35 @@ def _register_theme(app):
         """Values the navigation shell needs on every HTML page.
 
         Only module-level readiness booleans and the app version - no
-        database query, so the top bar costs nothing per request. Counts
-        that need a query are fetched by the views that display them.
+        database query and no model load, so the top bar costs nothing per
+        request. Counts that need a query are fetched by the views that
+        display them.
         """
-        from database.mongodb import db_available, scans_collection
-        from services.phishing_ml import model_ready
+        from database.mongodb import db_available
+        from services.phishing_ml import model_available
         return {
             "theme": getattr(g, "theme", ""),
+            "csrf_token": csrf_token_for_forms,
             "runtime": {
-                "model_ready": bool(model_ready),
-                "database": bool(db_available and scans_collection is not None),
+                "model_ready": model_available(),
+                "database": bool(db_available),
                 "version": os.getenv("APP_VERSION", "1.0"),
             },
         }
+
+    @app.before_request
+    def _warm_model():
+        """Load the classifier on the first request, off the boot path.
+
+        Render starts the web service immediately and a slow unpickle at
+        import time delays every cold start; loading here keeps the process
+        up while still making the first scan fast.
+        """
+        if getattr(app, "_model_warmed", False):
+            return
+        app._model_warmed = True
+        from services.phishing_ml import ensure_model
+        ensure_model()
 
 
 def _register_blueprints(app):
@@ -210,7 +252,8 @@ def _register_security_headers(app, cors_origin):
             response.headers["Vary"] = "Origin"
             response.headers["Access-Control-Allow-Headers"] = "Content-Type"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
-        if not app.config.get("FLASK_DEBUG"):
+        debug_on = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+        if not debug_on:
             # The interface is HTML and CSS only - no script runs on these
             # pages, so the policy can forbid it outright. Inline style
             # attributes are still allowed because the CSS charts are fed by

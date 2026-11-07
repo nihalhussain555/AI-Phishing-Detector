@@ -14,7 +14,9 @@ from flask import Blueprint, render_template, request
 
 from config import Config
 from database.mongodb import db_available, scans_collection
+from rate_limits import PAGE_LIMIT, limiter
 from services.analytics_service import summary
+from utils.validators import MAX_BULK_URLS
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +37,15 @@ def _load_stats(days):
     try:
         return summary(scans_collection, days=days), None
     except Exception as exc:
-        logger.error("[Dashboard] analytics aggregation failed: %s", exc)
-        return None, f"Could not load analytics from the database: {exc}"
+        # The driver's message goes to the log; the page gets a sentence that
+        # is true without exposing the storage layer.
+        logger.exception("[Dashboard] analytics aggregation failed")
+        return None, "Could not load analytics from the database. Please try again."
 
 
 @dashboard_bp.route("/dashboard")
 @dashboard_bp.route("/dashboard/<int:days>")
+@limiter.limit(PAGE_LIMIT)
 def dashboard(days=None):
     """Security operations overview for the selected window."""
     window = days if days in WINDOWS else 14
@@ -71,6 +76,7 @@ def _recent_scans(limit=6):
 
 @dashboard_bp.route("/analytics")
 @dashboard_bp.route("/analytics/<int:days>")
+@limiter.limit(PAGE_LIMIT)
 def analytics(days=None):
     """The same aggregates with the trend and breakdown sections expanded."""
     window = _resolve_window(30)
@@ -80,6 +86,7 @@ def analytics(days=None):
 
 
 @dashboard_bp.route("/threat-intel")
+@limiter.limit(PAGE_LIMIT)
 def threat_intel():
     """What this deployment's own history says is being attacked.
 
@@ -115,14 +122,21 @@ def _feed_status():
 
 
 def _model_ready():
+    """Whether the classifier is loaded and usable right now.
+
+    Reads the lazy loader's state rather than a module-level flag that only
+    ever flipped to True once, so the settings page cannot claim a model is
+    ready that was never read from disk.
+    """
     try:
-        from services.phishing_ml import model_ready
-        return bool(model_ready)
+        from services.phishing_ml import model_available
+        return model_available()
     except Exception:
         return False
 
 
 @dashboard_bp.route("/settings")
+@limiter.limit(PAGE_LIMIT)
 def settings():
     """Runtime state and security posture. Read-only by design: this build has
     no accounts and nothing here to persist, so the page reports the effective
@@ -144,6 +158,6 @@ def settings():
                                    "Scan rate limit": Config.RATE_LIMIT_SCAN,
                                    "Message upload ceiling": f"{Config.MAX_UPLOAD_BYTES // 1024} KB",
                                    "QR image ceiling": f"{Config.QR_MAX_UPLOAD_BYTES // 1024} KB",
-                                   "URLs per bulk scan": 50},
+                                   "URLs per bulk scan": MAX_BULK_URLS},
                            allowed_uploads=sorted(Config.ALLOWED_UPLOAD_EXTENSIONS),
                            cors_origin=Config.CORS_ORIGIN or "same-origin only")

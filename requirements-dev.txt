@@ -1,0 +1,19 @@
+# Training-time dependencies only. Nothing here is imported while serving a
+# request; Render installs requirements.txt alone.
+#
+#   pip install -r requirements-dev.txt
+#   python model/train_model.py
+#
+# Pin to exactly what model/phishing_model.pkl was trained against. The
+# pickle's feature count is checked when it loads (services/phishing_ml.py)
+# and scikit-learn refuses to silently trust a pickle from another minor
+# version, so a mismatch here produces an artifact the deployed app disables.
+#
+# pandas is used by both training scripts. imbalanced-learn is used only by
+# model/pre_process.py, the older SMOTE-based preprocessing experiment that
+# nothing in the serving path imports - keep it if you plan to revisit that
+# approach, drop both lines otherwise.
+-r requirements.txt
+
+pandas==2.2.3
+imbalanced-learn==0.13.0

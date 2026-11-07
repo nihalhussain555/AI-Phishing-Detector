@@ -32,7 +32,7 @@
 {% macro ring(score, severity, label='risk', small=False) -%}
 {%- set cls = {'Critical': 'ring-critical', 'High': 'ring-high', 'Medium': 'ring-medium',
                'Low': 'ring-safe'}.get(severity, 'ring-neutral') -%}
-{%- set shown = (score | round | int) if score is not none else None -%}
+{%- set shown = (score | round | int) if score is number else None -%}
 <div class="ring {{ cls }} {{ 'ring--sm' if small }}"
      style="--score: {{ shown if shown is not none else 0 }}"
      role="img" aria-label="Risk score {{ shown ~ ' out of 100' if shown is not none else 'not scored' }}">
@@ -46,7 +46,7 @@
 {#- A bar sized against the largest value in the set, never against a
     fixed maximum, so a week with three scans does not look empty. -#}
 {% macro bar(label, value, peak, kind='') -%}
-{%- set pct = ((value / peak * 100) | round | int) if peak else 0 -%}
+{%- set pct = ((value / peak * 100) | round | int) if (peak and value is number) else 0 -%}
 <div class="bar-row">
     <span class="bar-label" title="{{ label }}">{{ label }}</span>
     <span class="bar-track"><span class="bar-fill {{ kind }}" style="width: {{ pct }}%"></span></span>

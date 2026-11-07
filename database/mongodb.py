@@ -4,10 +4,19 @@ Connects to a MongoDB Atlas free-tier cluster (external, so it costs no
 storage/RAM on Render's own instance). Connection is guarded so a bad
 MONGO_URI or a temporary network hiccup does not crash the whole app -
 routes that use the DB should catch exceptions when calling into it.
+
+Note on how routes read this module: they import db_available and
+scans_collection by value, which means a successful background reconnect
+here will not retroactively rebind a route module's name. History then
+stays reporting as unconfigured until the process restarts. That is an
+accepted trade-off against doing a connection attempt inside every request
+on a free single-CPU instance.
 """
 
 import os
 import logging
+import threading
+import time
 
 from dotenv import load_dotenv
 from pymongo import MongoClient
@@ -24,6 +33,13 @@ client = None
 db = None
 scans_collection = None
 db_available = False
+#: True when a URI was supplied, whether or not it connected. The health
+#: endpoint distinguishes "not configured" from "configured and unreachable"
+#: so a misconfigured deployment is not mistaken for an optional feature.
+mongo_configured = bool(MONGO_URI and MONGO_URI.strip())
+
+_retry_lock = threading.Lock()
+_retry_started = False
 
 
 def _ensure_indexes(collection):
@@ -68,6 +84,11 @@ def _backfill_legacy(scans):
     Severity is therefore recomputed from the stored score for every row and
     written only where it disagrees - idempotent, self-correcting, and never
     inventing a number we did not record.
+
+    This walks the collection and issues one write per stale row, so it runs
+    in a background thread rather than on the import path: Render restarts
+    a free instance often, and a boot that spent seconds updating history
+    would delay the first request and can outlive the health-check window.
     """
     try:
         reconciled = 0
@@ -93,31 +114,78 @@ def _backfill_legacy(scans):
         logger.warning("[MongoDB] Scan reconciliation skipped: %s", e)
 
 
-if not MONGO_URI:
-    logger.warning(
-        "[MongoDB] MONGO_URI is not set. Scan history / dashboard features "
-        "will be disabled until it is configured."
+def _reconcile_async(collection):
+    if os.getenv("RECONCILE_HISTORY", "true").strip().lower() in ("0", "false", "no"):
+        logger.info("[MongoDB] History reconciliation disabled by RECONCILE_HISTORY.")
+        return
+    threading.Thread(target=_backfill_legacy, args=(collection,),
+                     name="mongo-reconcile", daemon=True).start()
+
+
+def _open_connection():
+    """Connect, ping, and publish the module-level handles. Returns True on success."""
+    global client, db, scans_collection, db_available
+    candidate = MongoClient(
+        MONGO_URI,
+        server_api=ServerApi("1"),
+        serverSelectionTimeoutMS=5000,  # fail fast instead of hanging the request
+        connectTimeoutMS=5000,
     )
-else:
     try:
-        client = MongoClient(
-            MONGO_URI,
-            server_api=ServerApi("1"),
-            serverSelectionTimeoutMS=5000,  # fail fast instead of hanging the request
-            connectTimeoutMS=5000,
-        )
-        # Force a round trip now so startup fails loudly in logs (but not
-        # by crashing the process) rather than on the user's first click.
-        client.admin.command("ping")
-        db = client["phishing_detector"]
-        scans_collection = db["scans"]
-        db_available = True
-        logger.info("[MongoDB] Connected successfully.")
-        _ensure_indexes(scans_collection)
-        _backfill_legacy(scans_collection)
+        # Force a round trip now so a failure is logged loudly here rather
+        # than surfacing on the user's first click.
+        candidate.admin.command("ping")
     except PyMongoError as e:
+        candidate.close()
         logger.error("[MongoDB] Failed to connect: %s", e)
-        client = None
-        db = None
-        scans_collection = None
-        db_available = False
+        return False
+    client = candidate
+    db = candidate["phishing_detector"]
+    scans_collection = db["scans"]
+    db_available = True
+    logger.info("[MongoDB] Connected successfully.")
+    _ensure_indexes(scans_collection)
+    _reconcile_async(scans_collection)
+    return True
+
+
+def _retry_worker(attempts, delay):
+    global _retry_started
+    for attempt in range(1, attempts + 1):
+        time.sleep(delay)
+        try:
+            if _open_connection():
+                logger.info("[MongoDB] Reconnected on background attempt %d.", attempt)
+                break
+        except Exception as exc:  # never let a retry kill the process
+            logger.warning("[MongoDB] Background attempt %d failed: %s", attempt, exc)
+    else:
+        logger.error("[MongoDB] Giving up on background reconnect; history stays disabled "
+                     "until the next process start.")
+    with _retry_lock:
+        _retry_started = False
+
+
+def _bootstrap(delay=20, attempts=6):
+    """Connect once here, retry out of band if that failed.
+
+    A failed first connect must not cost the deployment its history for the
+    rest of the instance's life: Atlas free clusters pause and network
+    start-up races are routine, and both heal within a minute or two.
+    """
+    if not mongo_configured:
+        logger.warning(
+            "[MongoDB] MONGO_URI is not set. Scan history / dashboard features "
+            "will be disabled until it is configured."
+        )
+        return
+    if _open_connection():
+        return
+    with _retry_lock:
+        if _retry_started:
+            return
+        threading.Thread(target=_retry_worker, args=(attempts, delay),
+                         name="mongo-retry", daemon=True).start()
+
+
+_bootstrap()

@@ -1,0 +1,47 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+#
+# Two ways to deploy this repository, and only one of them uses this file:
+#
+#   * New Blueprint: point Render at the repo and it reads everything below,
+#     including the health check path.
+#   * Existing dashboard-created service (the one already live): this file is
+#     ignored. Set the same values in the service settings - see the
+#     "Deploying on Render" section of README.md.
+#
+services:
+  - type: web
+    name: ai-phishing-detector
+    runtime: python
+    # Free instance: 512 MB RAM, 0.1 CPU. The single gunicorn worker in the
+    # Procfile is sized for exactly this; raising the plan without raising
+    # --workers would leave the model loaded once and the CPU unused.
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: "gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 3 --worker-class gthread --timeout 120 --graceful-timeout 30 --keep-alive 5 --access-logfile - --error-logfile -"
+    # /health answers 200 only when the classifier artifact actually loaded,
+    # so a build that shipped a broken or mismatched model shows up here
+    # instead of serving rule-only verdicts silently.
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.13
+      # Without this, app.py generates a different key on every boot and per
+      # worker: flash messages vanish and history CSRF tokens stop validating
+      # after a restart. generateValue gives each deployment one stable
+      # secret that is never written to the repository.
+      - key: SECRET_KEY
+        generateValue: true
+      # sync: false leaves the value for the deployment dashboard to supply,
+      # so no credential is ever stored in git. Rotate any key that has been
+      # committed even once - history keeps it forever.
+      - key: MONGO_URI
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GNEWS_API_KEY
+        sync: false
+      - key: FLASK_DEBUG
+        value: "false"
+      - key: APP_VERSION
+        value: "1.0"

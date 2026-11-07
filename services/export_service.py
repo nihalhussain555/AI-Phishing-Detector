@@ -164,11 +164,20 @@ class ScanPDF:
         p.ln(10)
         p.set_font("Helvetica", "", 10)
 
+        if conn.get("ssl_valid"):
+            ssl_state = "Yes"
+        elif not conn.get("https_enabled"):
+            ssl_state = "n/a"
+        elif conn.get("ssl_check") == "rejected":
+            ssl_state = "No"
+        else:
+            ssl_state = "not assessed by this scan"
+
         rows = [
             ("Reachable", "Yes" if conn.get("reachable") else "No"),
             ("HTTP status", conn.get("http_status")),
             ("HTTPS", "Yes" if conn.get("https_enabled") else "No"),
-            ("SSL certificate valid", "Yes" if conn.get("ssl_valid") else ("No" if conn.get("https_enabled") else "n/a")),
+            ("SSL certificate valid", ssl_state),
             ("SSL issuer", conn.get("ssl_issuer")),
             ("SSL expires", conn.get("ssl_expires")),
             ("Redirects followed", conn.get("redirect_count", 0) if conn else "n/a"),

@@ -28,17 +28,18 @@
             <div class="btn-row">
                 {{ badge_prediction(s.classification) }}
                 {{ badge_severity(s.severity) }}
-                <span class="badge badge-info">QR &middot; {{ s.codes_found }} code(s)</span>
+                <span class="badge badge-info">QR &middot; {{ s.codes_found or 0 }} code(s)</span>
             </div>
             <p class="subject" title="{{ s.destination or '' }}">{{ s.destination or 'no web destination inside the code(s)' }}</p>
             {% if ex %}<p class="headline">{{ ex.headline }}</p>{% endif %}
             <div class="score-line">
-                <span>Structural risk <strong class="mono">{{ s.risk_score }}/100</strong></span>
+                {% set score = s.risk_score if s.risk_score is number else 0 %}
+                <span>Structural risk <strong class="mono">{{ s.risk_score if s.risk_score is number else 'not scored' }}/100</strong></span>
                 <div class="progress">
-                    <div class="progress-bar {{ 'danger-bar' if s.risk_score >= 70 else 'suspicious-bar' if s.risk_score >= 40 else 'safe-bar' }}"
-                         style="width: {{ s.risk_score }}%;"></div>
+                    <div class="progress-bar {{ 'danger-bar' if score >= 70 else 'suspicious-bar' if score >= 40 else 'safe-bar' }}"
+                         style="width: {{ score }}%;"></div>
                 </div>
-                <span>Confidence <strong class="mono">{{ s.confidence }}%</strong></span>
+                <span>Confidence <strong class="mono">{{ s.confidence if s.confidence is number else 'not recorded' }}%</strong></span>
             </div>
             <p class="card-note">
                 {{ ex.summary if ex and ex.summary else 'Scored from the address inside the code, not from a page that was opened.' }}
@@ -136,8 +137,8 @@
             <h2>Decoding record</h2>
         </div>
         <div class="image-chip">
-            <span>{{ d.image.width_px }} &times; {{ d.image.height_px }} px</span>
-            <span>{{ (d.image.bytes / 1024) | round(1) }} KB</span>
+            <span>{{ d.image.width_px or '?' }} &times; {{ d.image.height_px or '?' }} px</span>
+            <span>{{ ((d.image.bytes / 1024) | round(1)) ~ ' KB' if d.image.bytes is number else 'size not recorded' }}</span>
             <span>{{ d.image.passes | length }} pass(es) matched</span>
         </div>
         {% if d.image.passes %}

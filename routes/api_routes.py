@@ -130,7 +130,12 @@ def api_history_detail(scan_id):
     if not doc:
         return _fail("Unknown scan id.", 404)
     report = doc.get("report") or {}
-    report.setdefault("summary", {})["url"] = doc.get("url")
+    # A record written before every section existed can carry summary: null,
+    # which setdefault would hand back unchanged and then fail the assignment.
+    summary = report.get("summary")
+    if not isinstance(summary, dict):
+        summary = report["summary"] = {}
+    summary["url"] = doc.get("url")
     report["scan_id"] = scan_id
     if doc.get("created_at"):
         report["created_at"] = doc["created_at"].isoformat()
@@ -161,7 +166,11 @@ def api_stats():
     if not (db_available and scans_collection is not None):
         return _fail("Analytics storage is not configured.", 503)
     try:
-        return jsonify({"ok": True, "data": summary(scans_collection)})
+        days = min(max(int(request.args.get("days", 14)), 1), 365)
+    except ValueError:
+        return _fail("days must be a number of days.")
+    try:
+        return jsonify({"ok": True, "data": summary(scans_collection, days=days)})
     except Exception as exc:
         logger.error("[API] stats failed: %s", exc)
         return _fail("Could not compute analytics.", 500)

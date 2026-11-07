@@ -96,6 +96,7 @@ ACTIONS = {
     "login-insecure": "Do not submit credentials to this page.",
     "offsite-form": "Do not submit credentials: this form would send them to a different domain than the page you are looking at.",
     "cert-untrusted": "Verify the address manually before continuing; do not accept the certificate warning for a service you log in to.",
+    "cert-unchecked": "Nothing to act on here - this scan did not assess the certificate. Inspect it in a browser if the address matters.",
     "homograph": "Assume the domain is deliberately mimicking another one.",
     "deep-subdomain": "Read the address right-to-left to find who actually controls it before trusting it.",
     "credential-words": "Be sceptical: the naming is built around credentials and urgency, which is the usual lure layout.",
@@ -305,9 +306,18 @@ def describe_transport(conn: dict) -> list:
             add("cert-issued", "info", "assurance", f"Certificate issued by {issuer}",
                 f"Valid until {conn.get('ssl_expires')}." if conn.get("ssl_expires") else "")
         else:
-            add("cert-untrusted", "high", "risk", "Certificate could not be validated",
-                "The TLS handshake presented no chain trusted by a standard root store. "
-                "Self-signed and expired certificates are common on kit infrastructure.")
+            if conn.get("ssl_check") == "rejected":
+                add("cert-untrusted", "high", "risk", "Certificate could not be validated",
+                    "The TLS handshake presented no chain trusted by a standard root store. "
+                    "Self-signed and expired certificates are common on kit infrastructure.")
+            else:
+                # Reported as not run rather than as a finding: this half of
+                # the scan produced no measurement, so it must not lend the
+                # verdict either an accusation or an assurance.
+                add("cert-unchecked", "info", "info", "Certificate chain not assessed",
+                    "The page is served over HTTPS, but this scan's certificate check did not "
+                    f"complete ({conn.get('ssl_check_error') or 'no result returned'}). No "
+                    "judgement of the chain was made, so none is implied here.")
     else:
         add("no-https", "medium", "risk", "Served over plain HTTP",
             "Credentials submitted here would cross the network unencrypted.")

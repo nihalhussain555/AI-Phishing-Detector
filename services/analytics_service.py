@@ -18,24 +18,33 @@ INCONCLUSIVE_PREDICTIONS = ("Unreachable", "Not Found", "No Real Website", "Not 
 
 
 def summary(collection, days=14):
-    """Totals, severity mix, daily activity and top indicators."""
+    """Totals, severity mix, daily activity and top indicators.
+
+    Every figure covers the selected window, not the whole collection. The
+    pages offering these numbers are built around a "last N days" selector,
+    and an all-time count sitting next to a windowed chart reads as if it
+    belonged to the same period.
+    """
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=days)
+    window = {"created_at": {"$gte": since}}
 
-    total = collection.count_documents({})
+    def count(extra=None):
+        return collection.count_documents({**window, **(extra or {})})
+
+    total = count()
     if total == 0:
         return _empty(now, days)
 
-    phishing = collection.count_documents({"prediction": {"$in": list(PHISHING_PREDICTIONS)}})
-    suspicious = collection.count_documents({"prediction": "Suspicious"})
-    safe = collection.count_documents({"prediction": "Safe"})
-    not_scanned = collection.count_documents(
-        {"prediction": {"$in": list(INCONCLUSIVE_PREDICTIONS)}})
+    phishing = count({"prediction": {"$in": list(PHISHING_PREDICTIONS)}})
+    suspicious = count({"prediction": "Suspicious"})
+    safe = count({"prediction": "Safe"})
+    not_scanned = count({"prediction": {"$in": list(INCONCLUSIVE_PREDICTIONS)}})
 
-    severity_mix = {s: collection.count_documents({"severity": s}) for s in SEVERITIES}
+    severity_mix = {s: count({"severity": s}) for s in SEVERITIES}
     by_type = {}
     for scan_type in ("url", "email", "qr", "website", "bulk"):
-        by_type[scan_type] = collection.count_documents({"scan_type": scan_type})
+        by_type[scan_type] = count({"scan_type": scan_type})
 
     return {
         "generated_at": now.isoformat(),
@@ -52,9 +61,9 @@ def summary(collection, days=14):
         "severity_distribution": severity_mix,
         "scan_types": by_type,
         "daily_activity": _daily_activity(collection, since, now),
-        "top_indicators": _top_indicators(collection),
-        "recent_alerts": _recent_alerts(collection),
-        "most_targeted_domains": _most_targeted(collection),
+        "top_indicators": _top_indicators(collection, since),
+        "recent_alerts": _recent_alerts(collection, since),
+        "most_targeted_domains": _most_targeted(collection, since),
         "database_connected": True,
     }
 
@@ -119,7 +128,7 @@ INDICATOR_MAP = [
 ]
 
 
-def _top_indicators(collection, limit=6):
+def _top_indicators(collection, since, limit=6):
     """Count which reasoning lines actually fired across stored reports.
 
     Derived from real recorded reasoning, so the dashboard reflects what the
@@ -127,10 +136,10 @@ def _top_indicators(collection, limit=6):
     """
     counts = {}
     try:
-        cursor = collection.find({"report.reasoning": {"$exists": True}},
+        cursor = collection.find({"report.reasoning": {"$exists": True}, "created_at": {"$gte": since}},
                                  {"report.reasoning": 1}).sort("created_at", -1).limit(800)
         for doc in cursor:
-            for line in (doc.get("report") or {}).get("reasoning", []):
+            for line in (doc.get("report") or {}).get("reasoning") or []:
                 if not isinstance(line, str):
                     continue
                 for needle, label in INDICATOR_MAP:
@@ -143,10 +152,11 @@ def _top_indicators(collection, limit=6):
             for k, v in sorted(counts.items(), key=lambda x: -x[1])[:limit]]
 
 
-def _recent_alerts(collection, limit=8):
+def _recent_alerts(collection, since, limit=8):
     try:
         cursor = (collection
-                  .find({"severity": {"$in": ["High", "Critical"]}},
+                  .find({"severity": {"$in": ["High", "Critical"]},
+                         "created_at": {"$gte": since}},
                         {"report": 0})
                   .sort("created_at", -1).limit(limit))
         return [{
@@ -162,10 +172,12 @@ def _recent_alerts(collection, limit=8):
         return []
 
 
-def _most_targeted(collection, limit=5):
+def _most_targeted(collection, since, limit=5):
     """Most frequently scanned registrable hosts, with their worst verdict."""
     try:
-        cursor = collection.find({}, {"url": 1, "prediction": 1}).sort("created_at", -1).limit(1000)
+        cursor = (collection.find({"created_at": {"$gte": since}},
+                                  {"url": 1, "prediction": 1})
+                  .sort("created_at", -1).limit(1000))
         buckets = {}
         for d in cursor:
             host = _host_of(d.get("url") or "")
@@ -186,6 +198,10 @@ def _most_targeted(collection, limit=5):
 def _host_of(url):
     from urllib.parse import urlparse
     try:
-        return (urlparse(url).hostname or "").lower().lstrip("www.") if url else ""
+        host = (urlparse(url).hostname or "").lower() if url else ""
     except Exception:
         return ""
+    # removeprefix, not lstrip: lstrip takes a set of characters, so it would
+    # eat the leading "s" of "somedomain.tld" too and merge it into a
+    # different host in the rankings.
+    return host.removeprefix("www.")

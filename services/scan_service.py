@@ -6,6 +6,8 @@ history row is shaped.
 """
 
 import logging
+import threading
+import time
 
 from datetime import datetime, timezone
 
@@ -18,9 +20,13 @@ from utils.validators import validate_url, validate_url_list
 
 logger = logging.getLogger(__name__)
 
-# One engine per process. PhishingML caches its model, so this also keeps
-# the network services' connection state reusable across requests.
-_engine = RiskEngine()
+# One engine per process, built on first use. PhishingML caches its model, so
+# this also keeps the network services' connection state reusable across
+# requests. Building it at import time would make an unreadable model
+# artifact fatal to the whole process, so it happens lazily instead and a
+# failure costs only the classifier rather than the app.
+_engine = None
+_engine_lock = threading.Lock()
 
 SCAN_TYPES = ("url", "email", "qr", "website", "bulk")
 
@@ -42,13 +48,30 @@ def _persist(doc):
 def engine():
     """The process-wide RiskEngine, for modules that need to score a link
     found inside an email or a QR payload without building a second one."""
+    global _engine
+    if _engine is None:
+        with _engine_lock:
+            if _engine is None:
+                _engine = RiskEngine()
     return _engine
 
 
-def scan_url(raw_input, scan_type="url"):
-    """Validate, analyse and record one URL. Returns the stored report."""
-    url = validate_url(raw_input)
-    risk_result = _engine.analyze_url(url)
+#: Wall-clock budgets, in seconds. A single scan chains a connectivity
+#: probe, a page fetch, an SSL handshake and optionally an LLM round trip, so
+#: without a shared deadline the worst case runs past the worker timeout and
+#: the visitor gets a 502 with no report at all.
+SCAN_BUDGET_SECONDS = 45
+BULK_BUDGET_SECONDS = 100
+
+
+def scan_url(raw_input, scan_type="url", deadline=None):
+    """Validate, analyse and record one URL. Returns the stored report.
+
+    *deadline* is a time.perf_counter() value that the network layers stop
+    short of, so a batch can hand each item the time that is left to it.
+    """
+    url = validate_url(raw_input, deadline=deadline)
+    risk_result = engine().analyze_url(url, deadline=deadline)
     report = ReportGenerator.generate_scan_report(risk_result)
     # Persisted with the scan so a history view can re-explain an old result
     # without re-fetching a page that may have changed in the meantime.
@@ -76,26 +99,44 @@ def scan_url(raw_input, scan_type="url"):
 
 
 def scan_bulk(raw_list):
-    """Scan a list of URLs sequentially with per-item isolation.
+    """Scan a list of URLs sequentially with per-item isolation and a budget.
 
     A single bad or unreachable target reports its own failure rather than
     aborting the batch, since one timeout on item 7 of 20 should not lose
-    the six results already produced.
+    the six results already produced. The batch as a whole also has a wall
+    clock limit: past it the results already obtained are returned with the
+    remainder reported as not attempted, rather than the request running on
+    until the worker is killed and nothing comes back.
     """
     urls = validate_url_list(raw_list)
-    results = []
+    started = time.perf_counter()
+    results, skipped = [], 0
     for url in urls:
+        remaining = BULK_BUDGET_SECONDS - (time.perf_counter() - started)
+        if remaining <= 5:
+            skipped = len(urls) - len(results)
+            break
         try:
-            results.append({"input": url, "ok": True, "report": scan_url(url, scan_type="bulk")})
+            results.append({"input": url, "ok": True,
+                            "report": scan_url(url, scan_type="bulk",
+                                               deadline=time.perf_counter() + remaining)})
         except Exception as exc:
             logger.warning("[ScanService] Bulk item failed for %s: %s", url, exc)
             results.append({"input": url, "ok": False, "error": str(exc)[:200]})
-    return {
+
+    completed = sum(1 for r in results if r["ok"])
+    out = {
         "requested": len(urls),
-        "completed": sum(1 for r in results if r["ok"]),
-        "failed": sum(1 for r in results if not r["ok"]),
+        "completed": completed,
+        "failed": len(results) - completed,
+        "not_attempted": skipped,
+        "elapsed_ms": round((time.perf_counter() - started) * 1000),
         "results": results,
     }
+    if skipped:
+        out["note"] = (f"Stopped after {BULK_BUDGET_SECONDS}s to keep the request "
+                       f"inside the server's time limit; {skipped} URL(s) were not scanned.")
+    return out
 
 
 def scan_email(raw, display_name=None):

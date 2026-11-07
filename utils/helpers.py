@@ -1,3 +1,4 @@
+import time
 from urllib.parse import urlparse
 import re
 
@@ -32,14 +33,14 @@ def looks_like_internal_target(raw_url: str) -> bool:
         return False
 
 
-def normalize_url(raw_url: str, probe: bool = True) -> str:
+def normalize_url(raw_url: str, probe: bool = True, deadline: float = None) -> str:
     """Turn user input like 'example.com' into a fully-qualified URL.
 
     Users only need to type the domain - no 'https://' required. If a scheme
     is already given it's left untouched. Otherwise we prefer HTTPS and only
     fall back to HTTP if the site doesn't answer on 443 at all. Probing is
     skipped for internal-looking targets, so this helper never itself becomes
-    an SSRF vector.
+    an SSRF vector, and skipped when a caller's time budget is already spent.
     """
     url = (raw_url or "").strip()
     if not url:
@@ -52,7 +53,7 @@ def normalize_url(raw_url: str, probe: bool = True) -> str:
     url = url.lstrip("/")
 
     https_url = "https://" + url
-    if not probe:
+    if not probe or (deadline is not None and time.perf_counter() >= deadline - 1):
         return https_url
 
     try:
@@ -65,11 +66,12 @@ def normalize_url(raw_url: str, probe: bool = True) -> str:
         return https_url
 
     from utils.ssrf_guard import safe_get
-    attempt = safe_get(https_url, timeout=5, max_bytes=1)
+    attempt = safe_get(https_url, timeout=5, max_bytes=1,
+                       budget=None if deadline is None else max(deadline - time.perf_counter(), 1))
     if attempt["response"] is not None or attempt["blocked_reason"]:
         return https_url
     # Only downgrade to http:// when HTTPS genuinely isn't offered.
-    if attempt["error"] and ("SSL" in attempt["error"] or "TLS" in attempt["error"]
-                             or "Unable to connect" in attempt["error"]):
+    error = attempt["error"] or ""
+    if "SSL" in error or "TLS" in error or "Unable to connect" in error or "refused" in error.lower():
         return "http://" + url
     return https_url

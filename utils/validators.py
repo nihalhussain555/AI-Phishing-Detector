@@ -9,7 +9,10 @@ from urllib.parse import urlparse
 
 MAX_URL_LENGTH = 2048
 MAX_TEXT_LENGTH = 20000
-MAX_BULK_URLS = 50
+#: A bulk scan runs its targets one after another, each with its own outbound
+#: fetches, so this is bounded by the request time budget rather than by what
+#: a form could hold. scan_bulk stops early and reports what was not reached.
+MAX_BULK_URLS = 10
 
 # Control characters (incl. newlines) have no legitimate place in a URL the
 # user pastes, and are how header/response splitting gets in.
@@ -35,8 +38,13 @@ def clean_text(value, field="input", limit=MAX_TEXT_LENGTH, multiline=False):
     return text
 
 
-def validate_url(raw, field="url"):
-    """Return a normalised, fetchable http(s) URL or raise ValidationError."""
+def validate_url(raw, field="url", deadline=None):
+    """Return a normalised, fetchable http(s) URL or raise ValidationError.
+
+    *deadline* is passed to the scheme probe in helpers.normalize_url, which
+    is itself an outbound request; a batch of URLs must not spend the whole
+    request budget deciding whether to prefer https over http.
+    """
     from utils.helpers import normalize_url
 
     text = clean_text(raw, field=field, limit=MAX_URL_LENGTH)
@@ -71,11 +79,16 @@ def validate_url(raw, field="url"):
     if "." not in host and host not in ("localhost",):
         raise ValidationError("Enter a full domain name, e.g. example.com.")
 
-    return normalize_url(text)
+    return normalize_url(text, deadline=deadline)
 
 
 def validate_url_list(value, field="urls"):
-    """Bulk input: accepts a list or newline/comma separated text."""
+    """Bulk input: accepts a list or newline/comma separated text.
+
+    The list is capped well below what could be scanned inside one request
+    (see MAX_BULK_URLS); scan_bulk additionally stops early once the wall
+    clock budget is spent and reports which URLs were not attempted.
+    """
     if isinstance(value, str):
         parts = [p.strip() for chunk in value.split("\n") for p in chunk.split(",")]
     elif isinstance(value, (list, tuple)):

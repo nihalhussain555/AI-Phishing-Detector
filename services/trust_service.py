@@ -1,7 +1,11 @@
 from bs4 import BeautifulSoup
 from urllib.parse import urlparse
 
-from utils.ssrf_guard import DEFAULT_TIMEOUT, safe_get
+from utils.ssrf_guard import DEFAULT_TIMEOUT, budget_from_deadline, safe_get
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 #: Response headers whose absence is a real hardening gap, read passively
 #: from the reply already fetched. No page script is ever executed. Shared
@@ -88,19 +92,20 @@ class TrustService:
         parts = host.split(".")
         return ".".join(parts[-2:]) if len(parts) >= 2 else host
 
-    def analyze(self, url):
+    def analyze(self, url, deadline=None):
         """Analyzes a website for trust factors."""
         if not url.startswith(('http://', 'https://')):
             url = 'https://' + url
-            
+
         result = {
             "trust_score": 0,
             "explanation": [],
             "details": {}
         }
-        
+
         try:
-            attempt = safe_get(url, timeout=DEFAULT_TIMEOUT, headers=self.headers)
+            attempt = safe_get(url, timeout=DEFAULT_TIMEOUT, headers=self.headers,
+                               budget=budget_from_deadline(deadline))
 
             if attempt["blocked_reason"]:
                 # Refused by the SSRF guard - not a website verdict.
@@ -254,7 +259,13 @@ class TrustService:
             result["details"]["final_url"] = final_url
             
         except Exception as e:
+            # The exception text goes to the log only. It used to be appended
+            # to the explanation list, which both reached the visitor's screen
+            # and was persisted into the stored report.
+            logger.exception("[Trust] analysis failed for %s", url)
             result["trust_score"] = 0
-            result["explanation"].append(f"- Error analyzing website: {str(e)}")
-            
+            result["details"]["fetch_error"] = e.__class__.__name__
+            result["explanation"].append("- The page could not be reviewed, so no content-based "
+                                         "trust factors were observed")
+
         return result

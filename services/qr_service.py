@@ -29,6 +29,82 @@ logger = logging.getLogger(__name__)
 MAX_PAYLOAD_CHARS = 2048
 EXPANSION_TIMEOUT_MS = 8000
 
+#: Decoded pixel ceiling for one upload, read from the file header before
+#: anything is decoded. A QR image is only ever reduced to a few thousand
+#: pixels of detail, but a compressed file a fraction of the upload limit
+#: can describe a canvas of tens of gigabytes - and the four render passes
+#: below each hold their own copy of it. On a free instance with a few
+#: hundred megabytes of RAM that is an out-of-memory kill, not an error
+#: page, so the size is checked where it costs nothing: the header.
+MAX_PIXELS = 4_000_000
+
+#: OpenCV's whole-image downscale factors, biggest first.
+_REDUCED_FLAGS = [(8, cv2.IMREAD_REDUCED_COLOR_8), (4, cv2.IMREAD_REDUCED_COLOR_4),
+                  (2, cv2.IMREAD_REDUCED_COLOR_2)]
+
+
+def _le(data, start, length):
+    return int.from_bytes(data[start:start + length], "little")
+
+
+def _be(data, start, length):
+    return int.from_bytes(data[start:start + length], "big")
+
+
+def _declared_size(payload: bytes):
+    """(width, height) from the file header of the four accepted formats.
+
+    Parsing the header instead of decoding is the point: the cost of reading
+    eight bytes is independent of how large the image claims to be.
+    """
+    try:
+        if payload[:8] == b"\x89PNG\r\n\x1a\n" and len(payload) >= 24:
+            return _be(payload, 16, 4), _be(payload, 20, 4)
+        if payload[:2] == b"BM" and len(payload) >= 26:
+            return _le(payload, 18, 4), abs(_le(payload, 22, 4))
+        if payload[:4] == b"RIFF" and payload[8:12] == b"WEBP":
+            fourcc = payload[12:16]
+            if fourcc == b"VP8X" and len(payload) >= 30:
+                return 1 + _le(payload, 24, 3), 1 + _le(payload, 27, 3)
+            if fourcc == b"VP8L" and len(payload) >= 25:
+                bits = _le(payload, 21, 4)
+                return 1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF)
+            if fourcc == b"VP8 " and len(payload) >= 30:
+                return _le(payload, 26, 2) & 0x3FFF, _le(payload, 28, 2) & 0x3FFF
+        if payload[:2] == b"\xff\xd8":
+            # JPEG: the size lives in a Start-Of-Frame marker, which has to
+            # be found by walking the segment chain.
+            i, end = 2, len(payload)
+            while i + 9 < end:
+                if payload[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = payload[i + 1]
+                if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+                    i += 2
+                    continue
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                    return _be(payload, i + 7, 2), _be(payload, i + 5, 2)
+                i += 2 + _be(payload, i + 2, 2)
+    except (IndexError, ValueError):
+        return None
+    return None
+
+
+def _read_flag(width, height):
+    """Pick a decode flag that keeps the pixel count under MAX_PIXELS.
+
+    Returns None when the image is so large that even OpenCV's smallest
+    whole-image factor stays over the limit.
+    """
+    pixels = width * height
+    if pixels <= MAX_PIXELS:
+        return cv2.IMREAD_COLOR
+    for factor, flag in _REDUCED_FLAGS:
+        if pixels / (factor * factor) <= MAX_PIXELS:
+            return flag
+    return None
+
 #: Recognised non-URL payload shapes, with what each one does to a device.
 PAYLOAD_KINDS = [
     (re.compile(r"^WIFI:", re.I), "wifi-config",
@@ -70,7 +146,20 @@ def decode_bytes(payload: bytes) -> dict:
     dangerous possible answer for this feature.
     """
     buffer = np.frombuffer(payload, dtype=np.uint8)
-    image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    declared = _declared_size(payload)
+    if declared is None:
+        raise ValidationError("The image size could not be read from its header, so it was "
+                              "not decoded.")
+    width, height = declared
+    if width <= 0 or height <= 0:
+        raise ValidationError("That file describes an image with no dimensions.")
+    flag = _read_flag(width, height)
+    if flag is None:
+        raise ValidationError(
+            f"That image is {width} x {height} pixels, far beyond the "
+            f"{MAX_PIXELS // 1_000_000} megapixel limit this scanner decodes. "
+            "Crop it to the code and upload the smaller picture.")
+    image = cv2.imdecode(buffer, flag)
     if image is None:
         raise ValidationError("That file could not be read as an image. Upload a PNG, JPEG or "
                               "WebP picture of the QR code.")
