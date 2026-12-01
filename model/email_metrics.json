@@ -1,0 +1,93 @@
+{
+  "corpus": "Phishing_Email.csv",
+  "corpus_rows_after_cleaning": 17054,
+  "train": 12755,
+  "validation": 1740,
+  "test": 2559,
+  "structural_features": 43,
+  "tfidf_columns": 4000,
+  "imbalance_handling": "scale_pos_weight (no resampling of splits)",
+  "holdout": {
+    "structural_only": {
+      "accuracy": 90.0,
+      "precision": 85.76,
+      "recall": 87.39,
+      "f1": 86.57,
+      "false_positive_rate": 8.48,
+      "confusion_matrix": {
+        "tn": 1478,
+        "fp": 137,
+        "fn": 119,
+        "tp": 825
+      }
+    },
+    "tfidf_only": {
+      "accuracy": 97.5,
+      "precision": 95.17,
+      "recall": 98.2,
+      "f1": 96.66,
+      "false_positive_rate": 2.91,
+      "confusion_matrix": {
+        "tn": 1568,
+        "fp": 47,
+        "fn": 17,
+        "tp": 927
+      }
+    },
+    "structural_plus_tfidf": {
+      "accuracy": 98.44,
+      "precision": 97.18,
+      "recall": 98.62,
+      "f1": 97.9,
+      "false_positive_rate": 1.67,
+      "confusion_matrix": {
+        "tn": 1588,
+        "fp": 27,
+        "fn": 13,
+        "tp": 931
+      }
+    }
+  },
+  "scenarios": {
+    "structural": {
+      "accuracy": 67.86,
+      "precision": 80.0,
+      "recall": 53.33,
+      "f1": 64.0,
+      "false_positive_rate": 15.38,
+      "confusion_matrix": {
+        "tn": 11,
+        "fp": 2,
+        "fn": 7,
+        "tp": 8
+      }
+    },
+    "tfidf": {
+      "accuracy": 50.0,
+      "precision": 52.0,
+      "recall": 86.67,
+      "f1": 65.0,
+      "false_positive_rate": 92.31,
+      "confusion_matrix": {
+        "tn": 1,
+        "fp": 12,
+        "fn": 2,
+        "tp": 13
+      }
+    },
+    "structural+tfidf": {
+      "accuracy": 57.14,
+      "precision": 66.67,
+      "recall": 40.0,
+      "f1": 50.0,
+      "false_positive_rate": 23.08,
+      "confusion_matrix": {
+        "tn": 10,
+        "fp": 3,
+        "fn": 9,
+        "tp": 6
+      }
+    }
+  },
+  "caveat": "holdout metrics come from the Enron-vs-spam corpus and are inflated by a provenance artefact (safe mail is human Enron prose, part of the phishing class is machine-spun). The scenario table is the transfer test. See model/train_email_model.py module docstring."
+}

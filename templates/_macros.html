@@ -9,11 +9,12 @@
 
 {% macro badge_prediction(value) -%}
 {%- set cls = {
-    'Safe': 'badge-safe', 'Suspicious': 'badge-suspicious',
+    'Safe': 'badge-safe', 'Legitimate': 'badge-safe', 'Suspicious': 'badge-suspicious',
     'Phishing': 'badge-phishing', 'Dangerous': 'badge-danger',
     'Unreachable': 'badge-neutral', 'Not Found': 'badge-neutral',
     'No Real Website': 'badge-neutral', 'Not Scanned': 'badge-neutral',
-    'No QR Code': 'badge-neutral', 'Not a web link': 'badge-neutral'
+    'No QR Code': 'badge-neutral', 'Not a web link': 'badge-neutral',
+    'Unknown': 'badge-unknown'
   }.get(value, 'badge-neutral') -%}
 <span class="badge {{ cls }}">{{ value or 'Unknown' }}</span>
 {%- endmacro %}

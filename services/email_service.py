@@ -25,7 +25,26 @@ from urllib.parse import unquote, urlparse
 
 from services.explain_service import assemble, describe_url, sort_findings
 from services.phishing_ml import PhishingML
-from services.risk_engine import severity_for
+from services import email_ml
+
+from utils.email_lexicon import (
+    ARCHIVE_EXTENSIONS,
+    ARCHIVE_PASSWORD_PHRASES,
+    ATTACHMENT_CLAIM_PHRASES,
+    BILLING_PHRASES,
+    CLAUSE_SPLIT_RE,
+    DANGEROUS_EXTENSIONS,
+    DANGEROUS_SCHEMES,
+    FREE_MAIL_DOMAINS,
+    MACRO_OFFICE_EXTENSIONS,
+    NEGATION_RE,
+    PAYLOAD_ASK_PHRASES,
+    PAYMENT_REDIRECT_PHRASES,
+    PERSUASION_PATTERNS,
+    SECRET_REQUEST_RE,
+    TEXT_SCAN_EXCLUDED_EXTENSIONS,
+    URL_IN_TEXT,
+)
 from utils.feature_extractor import (
     COMMON_BRANDS,
     SUSPICIOUS_TLDS,
@@ -39,95 +58,8 @@ MAX_BODY_CHARS = 200_000
 MAX_LINKS_ANALYSED = 25
 MAX_ATTACHMENTS_LISTED = 25
 
-DANGEROUS_EXTENSIONS = {
-    ".exe", ".scr", ".pif", ".msi", ".msp", ".bat", ".cmd", ".com", ".vbs",
-    ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1", ".psm1", ".lnk", ".hta",
-    ".cpl", ".jar", ".apk", ".iso", ".img", ".dmg", ".sh",
-}
-MACRO_OFFICE_EXTENSIONS = {".docm", ".xlsm", ".pptm", ".dotm", ".xlam", ".dotx"}
-ARCHIVE_EXTENSIONS = {".zip", ".rar", ".7z", ".gz", ".tar", ".ace", ".cab"}
-
-#: '.com' and '.sh' are legacy DOS executable extensions and also ordinary
-#: top-level domains. Attachment *parts* can still be judged by them, but a
-#: body-text scan must skip them or every link to a .com site would read as
-#: an executable filename.
-TEXT_SCAN_EXCLUDED_EXTENSIONS = {".com", ".sh"}
-
-# Social-engineering vocabulary, grouped by the pressure it applies so the
-# report can say what kind of lure was used rather than just "words found".
-PERSUASION_PATTERNS = {
-    "urgency": [
-        "immediately", "right now", "within 24 hours", "within 2 hours", "expires today",
-        "expiring", "act now", "last warning", "final notice", "limited time",
-        "time is running out", "do not delay", "respond immediately",
-    ],
-    "threat": [
-        "will be closed", "will be suspended", "will be terminated", "permanently deleted",
-        "account suspended", "account restricted", "account locked", "locked out",
-        "legal action", "court summons", "report to credit", "police", "arrest warrant",
-        "outstanding fine", "taxes owed", "penalty",
-    ],
-    "authority": [
-        "security team", "fraud department", "compliance", "it department",
-        "help desk", "support desk", "bank of america fraud", "paypal security",
-        "account verification team", "regulatory",
-    ],
-    "credential": [
-        "verify your account", "verify your identity", "confirm your identity",
-        "validate your account", "re-enter your password", "sign in to continue",
-        "update your password", "reactivate your account", "unlock your account",
-        "secure your account", "one-time code", "multi-factor", "resend code",
-    ],
-    "payment": [
-        "invoice attached", "payment overdue", "wire transfer", "bank details changed",
-        "new account details", "refund", "overpayment", "western union", "gift card",
-        "itunes card", "crypto payment", "bitcoin", "paypal claim",
-    ],
-    "prize": [
-        "you have been selected", "you are a winner", "claim your prize", "lottery",
-        "sweepstakes", "congratulations you", "free gift", "voucher code",
-    ],
-}
-
-URL_IN_TEXT = re.compile(
-    r"""(?i)\b(?:https?://|www\.)[^\s<>"'\]\[]+""")
-DANGEROUS_SCHEMES = {"javascript", "data", "file", "jar", "ms-msdt", "search-ms", "vbscript"}
-
-#: Public mail providers. Sent-from-here is a weak signal, kept as a small
-#: nudge: ordinary people use these services for entirely legitimate mail.
-FREE_MAIL_DOMAINS = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "aol.com",
-                     "icloud.com", "mail.ru", "gmx.com", "proton.me", "protonmail.com",
-                     "yandex.com", "tutanota.com"}
-
-#: Business-email-compromise layout: the ask is a changed payment
-#: destination rather than a link. Detected from wording because wording is
-#: all such a message offers, and because the correct response - verifying
-#: the new details out of band - works whether or not the mail is forged.
-PAYMENT_REDIRECT_PHRASES = [
-    "wire transfer", "new account details", "bank details changed", "updated our bank",
-    "new bank account", "changed our payment", "beneficiary details", "remit to",
-    "prepaid voucher", "gift cards for", "our bank details have changed",
-]
-BILLING_PHRASES = ["invoice", "payment due", "overdue", "outstanding", "amount payable",
-                   "statement of account"]
-
-#: Phrases that promise a file. A message that refers to an attachment it
-#: does not carry is either a broken send or a lure that will arrive with
-#: the file in a later mail; both are worth saying out loud.
-ATTACHMENT_CLAIM_PHRASES = [
-    "please find attached", "find the attached", "see attached", "the attached",
-    "attachment contains", "invoice attached", "document attached", "attached file",
-    "resume attached", "please open the attached",
-]
-#: The password for a locked archive written in the mail that carries it -
-#: the standard way to deliver a payload a scanning gateway cannot open.
-ARCHIVE_PASSWORD_PHRASES = [
-    "the password is", "password to open", "password is:", "open with the code",
-    "use this code to open", "unzip password", "to extract, use", "password enclosed",
-    "the code is",
-]
-
 #: Points per observation. They are a transparent, tunable heuristic rather
+
 #: than a learned model: the trained classifier scores URLs, while an email
 #: verdict is assembled from header and content facts that a reader can
 #: verify by eye. The reasoning list always names what was actually seen.
@@ -136,7 +68,7 @@ WEIGHTS = {
     "sender-brand-mismatch": 22,
     "display-name-spoof": 16,
     "reply-to-differs": 14,
-    "auth-fail": 16,
+    "auth-fail": 20,
     "auth-none": 10,
     "dangerous-attachment": 45,
     "macro-office-attachment": 22,
@@ -144,27 +76,107 @@ WEIGHTS = {
     "encrypted-archive": 28,
     "password-in-body": 12,
     "attachment-claim-mismatch": 12,
-    "phishing-link": 20,
+    "phishing-link": 24,
     "lookalike-link": 30,
-    "ip-link": 14,
+    "ip-link": 22,
     "shortened-link": 8,
     "dangerous-scheme": 18,
-    "anchor-mismatch": 20,
+    "anchor-mismatch": 34,
     "hidden-text": 10,
     "persuasion-urgency": 8,
     "persuasion-threat": 10,
     "persuasion-credential": 8,
     "persuasion-payment": 8,
     "persuasion-authority": 4,
-    "persuasion-prize": 6,
+    "persuasion-prize": 12,
     "free-mail-sender": 3,
     "sender-suspicious-tld": 10,
     "link-suspicious-tld": 8,
-    "payment-redirection": 22,
+    "payment-redirection": 30,
     "persuasion-combined": 10,
     "no-text-part": 4,
     "external-campaign-id": 4,
+    "payload-ask": 30,
+    "bec-pattern": 34,
+    "bare-ip-credential": 20,
+    "auth-fail-kit-domain": 18,
+    "brand-anchor-deception": 22,
+    # "content" has no fixed weight: the classifier's contribution is its
+    # probability scaled to CONTENT_MAX. See the fusion block in analyse().
 }
+
+#: Which independent line of evidence a finding belongs to. Two findings in
+#: the same family are one signal seen twice; two findings in different
+#: families are two signals that agree, which is worth more. The score is
+#: accumulated per family (see _accumulate) rather than per finding id.
+FAMILY_OF = {
+    "sender-lookalike": "sender", "sender-brand-mismatch": "sender",
+    "display-name-spoof": "sender", "reply-to-differs": "sender",
+    "sender-suspicious-tld": "sender", "free-mail-sender": "sender",
+    "sender-unparseable": "sender",
+    "auth-fail": "authentication", "auth-none": "authentication",
+    "phishing-link": "link", "lookalike-link": "link", "ip-link": "link",
+    "shortened-link": "link", "dangerous-scheme": "link",
+    "anchor-mismatch": "link", "link-suspicious-tld": "link",
+    "dangerous-attachment": "attachment", "macro-office-attachment": "attachment",
+    "double-extension": "attachment", "encrypted-archive": "attachment",
+    "password-in-body": "attachment", "attachment-claim-mismatch": "attachment",
+    "persuasion-urgency": "wording", "persuasion-threat": "wording",
+    "persuasion-credential": "wording", "persuasion-payment": "wording",
+    "persuasion-authority": "wording", "persuasion-prize": "wording",
+    "persuasion-combined": "wording", "payment-redirection": "wording",
+    "hidden-text": "structure", "no-text-part": "structure",
+    "external-campaign-id": "structure",
+    "payload-ask": "request", "bec-pattern": "request",
+    "content-model-risk": "content",
+}
+
+#: Repeated observations of the same family decay instead of stacking linearly.
+#: Five lookalike links are one campaign, not five times the evidence, but they
+#: are still more than one link - so the second and later hits count at
+#: decreasing weight rather than at zero as before.
+DECAY = (1.0, 0.45, 0.20, 0.10, 0.05)
+
+#: A point per extra family that independently clears FLOOR. This is what
+#: makes the system hybrid: agreement across unrelated evidence is the signal,
+#: and a lone indicator can never reach the phishing band on its own.
+CORROBORATION_BONUS = 7
+FAMILY_FLOOR = 8.0
+
+#: Score bands. Recalibrated for the family accumulator: the previous
+#: thresholds were tuned against a sum-of-ids that no single message could
+#: realistically reach without a typosquatting domain, which is why several
+#: unambiguous phishing samples scored "Safe".
+PHISHING_AT = 62
+SUSPICIOUS_AT = 32
+
+#: Points the content classifier can add, at most, when its probability is
+#: certain. 34 is chosen against the bands above: it is just under
+#: SUSPICIOUS_AT, so a confident model plus a thin rule trail can reach
+#: "Suspicious", but it can never reach PHISHING_AT without real evidence from
+#: the rules. model/email_metrics.json holds this artifact's measured transfer
+#: numbers, which are poor enough to justify the low ceiling, the
+#: authentication gate and the hard-evidence gate together.
+CONTENT_MAX = 34
+
+#: Below this probability the model is not distinguished enough from a coin
+#: flip to be worth reporting as evidence either way.
+CONTENT_PROB_FLOOR = 0.50
+
+
+def _accumulate(entries: list) -> dict:
+    """Fold (family, weight) pairs into one score per evidence family."""
+    by_family = {}
+    for family, weight in entries:
+        by_family.setdefault(family, []).append(weight)
+    out = {}
+    for family, weights in by_family.items():
+        total = 0.0
+        for i, weight in enumerate(sorted(weights, reverse=True)):
+            total += weight * (DECAY[i] if i < len(DECAY) else DECAY[-1])
+        out[family] = round(total, 1)
+    return out
+
 
 
 def _root(host: str) -> str:
@@ -359,19 +371,28 @@ def analyse(raw) -> dict:
     """Score one message and return a report in the scan-report shape."""
     message = parse_message(raw)
     findings, reasoning = [], []
-    scored_ids = set()
+    # One (family, weight) entry per risk observation. Repeats are kept, and
+    # _accumulate decays them, so five malicious links read as more evidence
+    # than one without counting as five times the evidence.
+    scored = []
+    seen_ids = set()
 
-    def record(f_id, severity, label, detail, category="risk"):
+    def record(f_id, severity, label, detail, category="risk", weight=None):
         findings.append({"id": f_id, "severity": severity, "kind": category,
                          "label": label, "detail": detail, "evidence": ""})
-        weight = WEIGHTS.get(f_id, 0)
+        # *weight* overrides the table for the one signal whose strength is a
+        # measured probability rather than a fixed judgement (the content
+        # classifier). Everything else is scored from WEIGHTS so a reviewer can
+        # audit the whole rule set in one place.
+        weight = WEIGHTS.get(f_id, 0) if weight is None else weight
         if category == "risk" and weight:
-            # The same weakness seen in three links is one tactic, not three,
-            # so only its first appearance adds points. The findings list
-            # still carries every instance for the reader to check.
-            points = f"+{weight}" if f_id not in scored_ids else "+0, same indicator type"
-            scored_ids.add(f_id)
-            reasoning.append(f"- {label} ({points})")
+            family = FAMILY_OF.get(f_id, "other")
+            scored.append((family, weight))
+            if f_id in seen_ids:
+                reasoning.append(f"- {label} (+{weight}, repeat of a {family} indicator)")
+            else:
+                reasoning.append(f"- {label} (+{weight}, {family})")
+            seen_ids.add(f_id)
         elif category == "assurance":
             reasoning.append(f"o {label}")
 
@@ -384,7 +405,14 @@ def analyse(raw) -> dict:
     # The mismatch finding is only honest when the brand appears as a whole
     # label of the sender's domain. Pure edit distance would fire "you are
     # impersonating Adobe" for 'acme' (3 edits from 'adobe'), which is noise.
-    brand_used_as_label = bool(brand) and any(brand in t for t in sender_tokens)
+    # An exact brand token that sits in the sender's own registrable domain
+    # means they hold the name, so they cannot be accused of borrowing it.
+    # Without this guard the mismatch branch fired on mail from paypal.com,
+    # linkedin.com and amazon.in: the highest-confidence false positives in
+    # the whole scorer, since it is the one claim a reader can least afford
+    # to see raised against a genuine sender.
+    owns_brand = bool(exact) and bool(brand) and sender_root.split(".")[0] == brand
+    brand_used_as_label = bool(brand) and not owns_brand and any(brand in t for t in sender_tokens)
 
     body_blob = " ".join([message["subject"], message["body_text"] or
                           re.sub(r"<[^>]+>", " ", message["body_html"])]).lower()
@@ -655,13 +683,183 @@ def analyse(raw) -> dict:
                f"'{campaign.group(1)}' suggests a tracked, bulk send. Bulk delivery is normal for "
                "marketing and for spam alike.")
 
-    score = min(sum(WEIGHTS.get(f_id, 0) for f_id in scored_ids), 100)
-    if score >= 70:
+    # -- the fraudulent request --------------------------------------------
+    ask_hits = [p for p in PAYLOAD_ASK_PHRASES if p in body_blob]
+    # Clause by clause, not across the whole body: the same two words can be an
+    # instruction or a warning, and only the clause says which. A service
+    # writing "we will never ask for your password by email" uses the scam's own
+    # vocabulary to tell you to ignore it, and that must score nothing.
+    for clause in CLAUSE_SPLIT_RE.split(body_blob):
+        asked = SECRET_REQUEST_RE.search(clause)
+        if asked and not NEGATION_RE.search(clause):
+            ask_hits.append(asked.group(0))
+    if ask_hits:
+        record("payload-ask", "high",
+               "Message requests the exact thing a scam exists to obtain",
+               "Requested: " + ", ".join(f'"{h}"' for h in ask_hits[:4]) + ". Gift cards, wire "
+               "transfers, raw OTPs and passwords are never a legitimate ask by email - real "
+               "services route all of these through their own authenticated site.")
+
+    # -- corroborated combinations -----------------------------------------
+    # Each pairs a fact from one evidence family with a fact from another.
+    # Neither half alone is decisive; together they are the shape of a known
+    # attack, so the combination is scored as its own signal.
+    kit_infrastructure = bool({"sender-suspicious-tld", "link-suspicious-tld",
+                               "shortened-link"} & seen_ids)
+    if "ip-link" in seen_ids and "persuasion-credential" in seen_ids:
+        record("bare-ip-credential", "high",
+               "Credential request served from a bare IP address",
+               "A sign-in page with no domain name has no certificate subject, no registrant and "
+               "no brand to verify against - it is disposable kit hosting.")
+    if "auth-fail" in seen_ids and kit_infrastructure:
+        record("auth-fail-kit-domain", "high",
+               "Failing authentication paired with campaign-grade infrastructure",
+               "The receiving server recorded a hard authentication failure, and the sending or "
+               "linked domain sits on a suffix or shortener that kits rotate through.")
+    if "anchor-mismatch" in seen_ids and claimed_brands:
+        record("brand-anchor-deception", "high",
+               "Link text names " + ", ".join(claimed_brands[:3]) + " while the target differs",
+               "The visible label claims an organisation the destination does not belong to. That "
+               "is deliberate deception, not a carelessly written link.")
+    if ("payload-ask" in seen_ids
+            and {"persuasion-urgency", "persuasion-authority"} & seen_ids
+            and ({"free-mail-sender", "display-name-spoof"} & seen_ids or not links)):
+        record("bec-pattern", "critical",
+               "Business-email-compromise shape: pressurised payment ask, unverifiable sender",
+               "An out-of-band payment or code request wrapped in urgency or authority, from a "
+               "sender whose identity the message does not establish, with no link to a real "
+               "service page. Confirm through a channel the sender does not control.")
+
+    # -- the content classifier --------------------------------------------
+    # Hybrid, not averaged. The rule layer states verifiable facts about this
+    # message; the classifier states how the writing reads. Those are different
+    # kinds of evidence, so the model is admitted as its own evidence family at
+    # a capped weight, and left out of the corroboration bonus - a style signal
+    # must never vouch for itself.
+    body_plain = message["body_text"] or re.sub(r"<[^>]+>", " ", message["body_html"])
+    content = email_ml.score_message(message["subject"], body_plain)
+
+    # The rule evidence, folded up before the model speaks, so the model can be
+    # asked a question about it instead of blended into it.
+    rule_families = _accumulate(scored)
+
+    # A style signal may corroborate concrete evidence; it may not stand in for
+    # it. Requiring one substantive family that is not persuasion vocabulary is
+    # what stops "this email mentions a password" from becoming a verdict via a
+    # model that reads the same wording the rules already read. A message whose
+    # only evidence is tone carries, by the brief's own instruction, no evidence.
+    has_hard_evidence = any(v >= FAMILY_FLOOR for fam, v in rule_families.items()
+                            if fam not in ("wording", "content"))
+
+    # SPF and DMARC are the two header verdicts that speak about the From
+    # domain: SPF because it is checked against it, DMARC because it requires
+    # alignment with it. DKIM pass alone does not qualify - a message can be
+    # validly signed by a third-party sender and still be forged in the address
+    # the reader sees. Authentication is only read from this copy, never looked
+    # up.
+    auth_verified = auth["header_present"] and (
+        auth["results"].get("spf") == "pass" or auth["results"].get("dmarc") == "pass")
+
+    if content.get("available"):
+        prob = content["risk_prob"]
+        if auth_verified:
+            # Setting the model aside is not the same as hiding it. The
+            # finding stays in the report with the probability it produced, so
+            # a reader can disagree with the judgement call.
+            findings.append({"id": "content-model-set-aside", "severity": "info",
+                             "kind": "assurance",
+                             "label": f"Writing style scored {round(prob * 100)}% phishing-like "
+                                      "and was set aside",
+                             "detail": "The content classifier is trained on lure text and reads "
+                                       "phishing-like wording in ordinary marketing and transactional "
+                                       "mail; its measured false-positive rate on realistic "
+                                       "correspondence is in model/email_metrics.json. This copy "
+                                       "carries a passing SPF or DMARC result for the From domain, "
+                                       "which is a stronger claim about who sent it than a style "
+                                       "model can support, so no points were added. Every sender, "
+                                       "link and attachment finding above is still scored normally: "
+                                       "an attacker's own domain passes SPF for itself, and this "
+                                       "gate only silences a style signal.",
+                             "evidence": ""})
+            reasoning.append(f"o Text-style model: {round(prob * 100)}% phishing-like, not scored "
+                             "(sender authenticated in this copy)")
+        elif not has_hard_evidence:
+            findings.append({"id": "content-model-unscored", "severity": "info", "kind": "info",
+                             "label": f"Writing style scored {round(prob * 100)}% phishing-like, "
+                                      "with no independent evidence to support it",
+                             "detail": "Nothing beyond persuasion vocabulary was found - no "
+                                       "lookalike sender, no suspicious link, no attachment, no "
+                                       "authentication failure, no request for a secret. Scoring "
+                                       "the model here would count the same wording twice, once as "
+                                       "phrases and once as style, so it contributed nothing. "
+                                       "Phishing-sounding wording alone is not a verdict.",
+                             "evidence": ""})
+            reasoning.append(f"o Text-style model: {round(prob * 100)}% phishing-like, not scored "
+                             "(no independent evidence family to corroborate)")
+        else:
+            points = (round(CONTENT_MAX * (prob - CONTENT_PROB_FLOOR)
+                            / (1.0 - CONTENT_PROB_FLOOR))
+                      if prob > CONTENT_PROB_FLOOR else 0)
+            if points:
+                record("content-model-risk", "medium" if prob < 0.8 else "high",
+                       f"Message text resembles known phishing copy ({round(prob * 100)}%)",
+                       "A trained classifier scored the subject and body alone, with no sender, "
+                       "authentication or link information available to it, so read it as a style "
+                       "signal corroborating the findings above, not as evidence about who wrote "
+                       "the message. Its measured accuracy on realistic mail is in "
+                       "model/email_metrics.json, and the cap here is why it cannot reach the "
+                       "phishing band unaided.",
+                       weight=points)
+            else:
+                # Unscored, but still listed - hiding the model's opinion only
+                # when it disagrees would be the dishonest version of the report.
+                findings.append({"id": "content-model-neutral", "severity": "info", "kind": "info",
+                                 "label": f"Writing style reads as "
+                                          f"{'slightly' if prob > 0.5 else 'no more than'} "
+                                          f"phishing-like ({round(prob * 100)}%)",
+                                 "detail": "No points in either direction. The classifier is "
+                                           "accurate enough to raise doubt, not accurate enough to "
+                                           "clear a message, so a low score here is not evidence of "
+                                           "innocence.",
+                                 "evidence": ""})
+
+    family_scores = _accumulate(scored)
+    base = sum(family_scores.values())
+    # "content" is excluded from the agreement count. The bonus exists because
+    # unrelated evidence lines corroborate each other; the classifier reads the
+    # same wording several rules already read, so counting it as an independent
+    # witness would inflate exactly the messages where the rules already found
+    # persuasion vocabulary.
+    agreeing = [f for f, v in family_scores.items()
+                if v >= FAMILY_FLOOR and f != "content"]
+    bonus = CORROBORATION_BONUS * (len(agreeing) - 1) if len(agreeing) >= 2 else 0
+    score = int(round(min(base + bonus, 100)))
+
+    reasoning.append("o Evidence families, weighted: " + (
+        ", ".join(f"{f} {v}" for f, v in sorted(family_scores.items(), key=lambda kv: -kv[1]))
+        or "none observed"))
+    if bonus:
+        reasoning.append(f"- {len(agreeing)} independent evidence families agree "
+                         f"(+{bonus} corroboration)")
+
+    # -- classification -----------------------------------------------------
+    # 'Unknown' answers the question "could this be read at all?", not "was
+    # anything incriminating found?". Tying it to the absence of indicators
+    # would call a plain one-line personal email suspicious-by-default, which
+    # is exactly the false-positive shape the scorer must avoid. An empty or
+    # unparseable body, though, genuinely supports no verdict either way.
+    readable = len(re.sub(r"\s+", "", message["body_text"]
+                          + re.sub(r"<[^>]+>", " ", message["body_html"]))) >= 40
+    if score >= PHISHING_AT:
         classification = "Phishing"
-    elif score >= 40:
+    elif score >= SUSPICIOUS_AT:
         classification = "Suspicious"
+    elif not readable:
+        classification = "Unknown"
+        reasoning.append("o Body carried too little readable text to support a verdict "
+                         "(classified Unknown rather than guessing)")
     else:
-        classification = "Safe"
+        classification = "Legitimate"
 
     # Assurances are additive context, not score discounts: an email that
     # passes SPF can still be a phishing email, and subtracting points would
@@ -675,7 +873,7 @@ def analyse(raw) -> dict:
     explanation = assemble(
         subject=message["subject"], subject_kind="email",
         classification=classification, risk_score=score,
-        severity=severity_for(score),
+        severity=severity_for_email(score),
         confidence=_confidence(auth, links, message, persuasion),
         findings=findings,
         caveats=[
@@ -688,7 +886,9 @@ def analyse(raw) -> dict:
         ],
         coverage=["Header identity and reply routing", "Authentication-Results as reported",
                   f"{len(links)} link(s) scored by the URL classifier + rules",
-                  "Persuasion vocabulary", "Attachment metadata", "Hidden HTML text"],
+                  "Persuasion vocabulary", "Attachment metadata", "Hidden HTML text"]
+                 + (["Trained text-style classifier on subject + body"]
+                    if content.get("available") else []),
     )
 
     return {
@@ -699,7 +899,7 @@ def analyse(raw) -> dict:
             "sender_domain": sender_domain,
             "classification": classification,
             "risk_score": score,
-            "severity": severity_for(score),
+            "severity": severity_for_email(score),
             "confidence": explanation["confidence"],
             "links_found": len(links),
             "attachments": len(message["attachments"]),
@@ -715,12 +915,36 @@ def analyse(raw) -> dict:
             "links": scored_links,
             "attachments": message["attachments"][:MAX_ATTACHMENTS_LISTED],
             "persuasion": persuasion,
+            "risk_breakdown": {"families": family_scores,
+                               "base": round(base, 1),
+                               "corroboration_bonus": bonus,
+                               "agreeing_families": agreeing},
+            # Kept out of the families table so the report can show what the
+            # model thought even in the cases where it was not allowed to
+            # contribute - a set-aside verdict is still a verdict.
+            "content_model": content,
             "body_preview": (message["body_text"] or
                              re.sub(r"<[^>]+>", " ", message["body_html"]))[:1500],
             "highlighted_body": highlighted,
         },
         "explanation": explanation,
     }
+
+
+def severity_for_email(score: int) -> str:
+    """Threat tier for an email verdict.
+
+    Deliberately aligned with PHISHING_AT / SUSPICIOUS_AT rather than with the
+    website scanner's tiers, because the two scores are built on different
+    scales. A message must never read "Phishing" while also reading "Medium".
+    """
+    if score >= 85:
+        return "Critical"
+    if score >= PHISHING_AT:
+        return "High"
+    if score >= SUSPICIOUS_AT:
+        return "Medium"
+    return "Low"
 
 
 def _confidence(auth: dict, links: list, message: dict, persuasion: dict) -> float:

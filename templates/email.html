@@ -91,6 +91,10 @@
                 an archive is password-protected. Contents are never unpacked.</span></li>
             <li><span><strong>Hidden text</strong> &mdash; HTML constructs that hide copy from the reader
                 while search engines or filters see it.</span></li>
+            <li><span><strong>Writing style</strong> &mdash; a trained classifier scores the subject and body
+                as phishing-like prose. It is a corroborating signal only: capped below the phishing band,
+                never able to convict alone, and set aside when this copy carries a passing SPF or DMARC
+                result for the sender domain.</span></li>
         </ul>
     </section>
 

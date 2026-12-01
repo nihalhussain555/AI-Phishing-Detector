@@ -102,12 +102,23 @@ ACTIONS = {
     "credential-words": "Be sceptical: the naming is built around credentials and urgency, which is the usual lure layout.",
     "suspicious-tld": "Check the organisation's real domain before entering anything.",
     "random-domain": "The domain looks machine-generated rather than registered to an organisation.",
+    "payload-ask": "Do not comply. A genuine request for payment, gift cards or a one-time code will not arrive this way - confirm through a channel the sender does not control.",
+    "bec-pattern": "Verify the request by phone or in person using a number you already had. Do not reply to the message, and do not purchase anything.",
+    "bare-ip-credential": "Do not enter credentials at an IP address. Reach the service by its real hostname or not at all.",
+    "auth-fail-kit-domain": "Treat the sender as unverified: the receiving server could not authenticate it.",
+    "brand-anchor-deception": "Hover before you click. Trust the destination, never the link text.",
+    "content-model-risk": "Let the sender, link and attachment findings carry the decision; the "
+                          "writing alone is not proof. If those are clean and you were not expecting "
+                          "this message, verify the sender over a channel they do not control.",
 }
 
 DEFAULT_ACTIONS = {
     "Dangerous": "Do not interact with this page. If you already entered credentials, change them from a different, trusted device and notify the service provider.",
     "Suspicious": "Inspect the address and certificate before entering any personal information, and prefer reaching the service through its official app or bookmark.",
     "Safe": "No action needed. Bookmarking the verified address protects you against future lookalikes.",
+    "Phishing": "Do not click, reply, or open any attachment. Report it to your security team or the impersonated organisation, and delete the message.",
+    "Legitimate": "No action needed. If you did not expect this message, still reach the service through its own site rather than a link inside it.",
+    "Unknown": "Too little of this message was inspectable to judge it. Open it only from a trusted device, and re-check the sender out of band before acting on any request inside it.",
     "Unreachable": "Nothing was fetched, so no judgement of the site's content was possible.",
     "Not Found": "The page no longer exists. Recover the correct address from the service's own site rather than a link someone sent you.",
     "No Real Website": "This is not an active site, so treat any link pointing here as unreliable.",

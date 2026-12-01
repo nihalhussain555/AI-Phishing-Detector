@@ -149,6 +149,21 @@ def _first_difference(a: str, b: str):
     return None
 
 
+#: Whole English words that sit within the impersonation distance of a watched
+#: brand and are common in legitimate senders, subdomains and paths. Found by
+#: sweeping ordinary mailer vocabulary against COMMON_BRANDS: "notify" is two
+#: edits from "spotify", "team" from "steam", "office" from "office365", and each
+#: is the kind of label a real transactional sender uses. Edit distance cannot
+#: separate those from a crafted knock-off, so the distinction is stated here
+#: rather than pretended at by a threshold. Add to it when a collision shows up
+#: in practice: being wrong in this direction costs a missed claim, and being
+#: wrong the other way costs a legitimate email its verdict.
+ORDINARY_BRAND_COLLISIONS = frozenset({
+    "notify", "office", "team", "apply", "answer", "support", "market",
+    "player", "planet", "studio", "gallery", "academy", "clinic", "service",
+})
+
+
 def is_deliberate_lookalike(token: str, brand: str, distance: float) -> bool:
     """Whether a near-match reads as engineered rather than coincidental.
 
@@ -168,11 +183,24 @@ def is_deliberate_lookalike(token: str, brand: str, distance: float) -> bool:
         return True
     if token == brand:
         return False
+    if token in ORDINARY_BRAND_COLLISIONS:
+        # Checked after the confusable test on purpose: a word written with a
+        # digit or a homoglyph in it ("n0tify", "te4m") is no longer the word.
+        return False
     position = _first_difference(token, brand)
     if position is None:
         return len(token) != len(brand)
     if distance >= 2 / max(len(brand), 1) and distance <= 0.34:
         # Two or more differences in a name this short is not a word.
+        return True
+    if len(token) != len(brand):
+        # A dropped or doubled letter, which is the most common typosquat in
+        # practice: "netflx" is "netflix" minus a vowel. The first difference
+        # then lands on the shorter string's last character by arithmetic, not
+        # by design, and the final-letter exemption below used to swallow it -
+        # so a payment-failure lure from netflx-billing.co scored 24/Legitimate.
+        # Length is what separates this from the collision the exemption exists
+        # for: "apply" is one edit from "apple" and is the same length.
         return True
     differing = token[position]
     return position != len(token) - 1 or not differing.isalpha()

@@ -16,8 +16,9 @@ from flask import Blueprint, jsonify, request
 from config import Config
 from database.mongodb import db_available, scans_collection
 from rate_limits import BULK_LIMIT, SCAN_LIMIT, limiter
-from services.scan_service import scan_bulk, scan_url
-from utils.validators import ValidationError, validate_objectid
+from routes.email_routes import MAX_PASTE_CHARS
+from services.scan_service import scan_bulk, scan_email, scan_url
+from utils.validators import ValidationError, clean_text, validate_objectid
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,32 @@ def api_scan_bulk():
         logger.exception("[API] bulk scan failed")
         return _fail("Bulk scan failed. Please try again.", 500)
     return jsonify({"ok": True, "data": result})
+
+
+@api_bp.route("/email", methods=["POST"])
+@limiter.limit(SCAN_LIMIT)
+def api_email():
+    """Analyse one message from a JSON body.
+
+    Same engine, same validation and same history row as the form on /email, so
+    an API result and a browser result for one message cannot disagree. The body
+    key matches the form's textarea (``message_text``); ``message`` is accepted
+    as the shorter spelling for API clients. Only the message source is
+    uploaded-and-opened nowhere: no attachment is written to disk or parsed,
+    here or there.
+    """
+    payload = request.get_json(silent=True) or request.form
+    try:
+        source = clean_text(payload.get("message") or payload.get("message_text"),
+                            field="message",
+                            limit=MAX_PASTE_CHARS, multiline=True)
+        report = scan_email(source, display_name="(API submission)")
+    except ValidationError as exc:
+        return _fail(str(exc))
+    except Exception:
+        logger.exception("[API] email scan failed")
+        return _fail("Email analysis failed. Please try again.", 500)
+    return jsonify({"ok": True, "data": report})
 
 
 @api_bp.route("/history", methods=["GET"])

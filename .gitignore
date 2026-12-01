@@ -109,3 +109,5 @@ yarn-error.log*
 # Render
 # ==========================
 .render/
+# Third-party training corpora (large, downloaded, not project source)
+model/raw/

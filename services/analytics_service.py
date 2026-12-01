@@ -13,8 +13,16 @@ PHISHING_PREDICTIONS = ("Phishing", "Dangerous")
 #: Verdicts that record a completed scan which produced nothing to judge:
 #: an unreachable site, a parked domain, an image with no code in it. They
 #: are counted separately so a dashboard rate never implies they were clear.
+#: "Unknown" is the email tier for a message too thin to read at all - it is
+#: deliberately not counted as safe, because absence of evidence in an empty
+#: body is not evidence of innocence.
 INCONCLUSIVE_PREDICTIONS = ("Unreachable", "Not Found", "No Real Website", "Not Scanned",
-                            "No QR Code", "Not a web link")
+                            "No QR Code", "Not a web link", "Unknown")
+#: The clean verdicts. A website is called "Safe"; an email is called
+#: "Legitimate", which is a statement about who sent it rather than about the
+#: page, so both words stay in their own vocabulary and share one bucket here.
+#: Rows written before the email rename still say "Safe", hence both.
+CLEAN_PREDICTIONS = ("Safe", "Legitimate")
 
 
 def summary(collection, days=14):
@@ -38,7 +46,7 @@ def summary(collection, days=14):
 
     phishing = count({"prediction": {"$in": list(PHISHING_PREDICTIONS)}})
     suspicious = count({"prediction": "Suspicious"})
-    safe = count({"prediction": "Safe"})
+    safe = count({"prediction": {"$in": list(CLEAN_PREDICTIONS)}})
     not_scanned = count({"prediction": {"$in": list(INCONCLUSIVE_PREDICTIONS)}})
 
     severity_mix = {s: count({"severity": s}) for s in SEVERITIES}

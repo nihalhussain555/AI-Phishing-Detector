@@ -72,7 +72,10 @@ class ScanPDF:
         self._technical(summary)
         self._advice()
         self._footer()
-        return self.pdf.output()
+        # fpdf hands back a bytearray; a WSGI body iterable must yield bytes, and
+        # the dev server asserts it mid-response, which breaks the connection
+        # after the headers are already sent.
+        return bytes(self.pdf.output())
 
     def _header(self, summary):
         p = self.pdf
@@ -344,4 +347,4 @@ def history_pdf(rows, query=None):
                  "Automated analysis of URL structure, transport security and page content. "
                  "A scan reflects conditions at the time it ran and is not a guarantee about a site.",
                  new_x="LMARGIN", new_y="NEXT")
-    return p.output()
+    return bytes(p.output())

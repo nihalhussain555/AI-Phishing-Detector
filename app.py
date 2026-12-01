@@ -104,12 +104,19 @@ def create_app():
         """
         from database.mongodb import db_available, mongo_configured
         from services.phishing_ml import ensure_model, model_available
+        from services import email_ml
 
         payload = {
             "status": "ok",
             "database": "connected" if db_available else (
                 "configured_unreachable" if mongo_configured else "not_configured"),
             "ml_model": "loaded" if ensure_model() else "unavailable",
+            # Reported, not gated: an email verdict is assembled mainly from
+            # the rule layer, and behaviour was measured at full marks with
+            # this artifact absent. Marking the service degraded over it would
+            # overstate a weak corroborating signal - but it stays visible so a
+            # silent fallback is at least observable.
+            "email_content_model": "loaded" if email_ml.ensure_model() else "unavailable",
             "version": os.getenv("APP_VERSION", "1.0"),
         }
         # A deployment whose classifier artifact cannot be read is not healthy:
@@ -207,7 +214,9 @@ def _register_theme(app):
             return
         app._model_warmed = True
         from services.phishing_ml import ensure_model
+        from services import email_ml
         ensure_model()
+        email_ml.ensure_model()
 
 
 def _register_blueprints(app):
